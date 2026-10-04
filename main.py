@@ -480,9 +480,9 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
-    with ProcessPoolExecutor() as executor:
-        decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
-        return [message for chunk in decoded_chunks for message in chunk]
+    executor = ProcessPoolExecutor() 
+    decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
+    return [message for chunk in decoded_chunks for message in chunk]
 
 
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
@@ -553,6 +553,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
 
         decode_fn = None
         if item_type in INTERESTING_DATA_ITEMS:
+            # Look up the function corresponding to `item_type` in the `item_decoders` dictionary; if it does not exist, use `decode_data_item_not_implemented`.
             decode_fn = item_decoders.get(item_type, decode_data_item_not_implemented)
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
@@ -685,7 +686,7 @@ def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
 
 
-def decode_data_item_not_implemented(data: bytes) -> DataItemSubfield | None:
+def decode_data_item_not_implemented(data: bytes) -> None:
     return None
 
 
@@ -728,7 +729,9 @@ def decode_data_item_cat048(item_type: DataItemType, data: bytes) -> DataItemSub
     return CAT048_ITEM_DECODERS[item_type](data)
 
 def decode_data_item_I048_010(data: bytes) -> DataItemSubfield:
-    pass
+    sac = data[0]
+    sic = data[1]
+    return DataItemSubfield(pos=0, content=[sac, sic])
 
 def decode_data_item_I048_140(data: bytes) -> DataItemSubfield:
     # Time of Day: 3 octets que formen un enter sense signe
@@ -738,7 +741,41 @@ def decode_data_item_I048_140(data: bytes) -> DataItemSubfield:
     return DataItemSubfield(pos=0, content=[time_seconds])
 
 def decode_data_item_I048_020(data: bytes) -> DataItemSubfield:
-    pass
+    octet1 = data[0]
+
+    typ = (octet1 >> 5) & 0b111
+    sim = (octet1 >> 4) & 0b1
+    rdp = (octet1 >> 3) & 0b1
+    spi = (octet1 >> 2) & 0b1
+    rab = (octet1 >> 1) & 0b1
+    fx = octet1 & 0b1
+
+    content = [typ, sim, rdp, spi, rab]
+
+    if fx == 1:
+        octet2 = data[1]
+
+        tst = (octet2 >> 7) & 0b1
+        err = (octet2 >> 6) & 0b1
+        xpp = (octet2 >> 5) & 0b1
+        me = (octet2 >> 4) & 0b1
+        mi = (octet2 >> 3) & 0b1
+        foe_fri = (octet2 >> 1) & 0b11
+        fx2 = octet2 & 0b1
+
+        content.extend([tst, err, xpp, me, mi, foe_fri])
+
+        if fx2 == 1:
+            octet3 = data[2]
+
+            ads_b = (octet3 >> 6) & 0b11
+            scn = (octet3 >> 4) & 0b11
+            pai = (octet3 >> 2) & 0b11
+            fx3 = octet3 & 0b1
+
+            content.extend([ads_b, scn, pai])
+
+    return DataItemSubfield(pos=0, content=content)
 
 def decode_data_item_I048_040(data: bytes) -> DataItemSubfield:
     if len(data) != 4:
