@@ -480,9 +480,9 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
-    with ProcessPoolExecutor() as executor:
-        decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
-        return [message for chunk in decoded_chunks for message in chunk]
+    executor = ProcessPoolExecutor() 
+    decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
+    return [message for chunk in decoded_chunks for message in chunk]
 
 
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
