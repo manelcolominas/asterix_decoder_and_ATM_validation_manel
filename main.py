@@ -553,6 +553,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
 
         decode_fn = None
         if item_type in INTERESTING_DATA_ITEMS:
+            # Look up the function corresponding to `item_type` in the `item_decoders` dictionary; if it does not exist, use `decode_data_item_not_implemented`.
             decode_fn = item_decoders.get(item_type, decode_data_item_not_implemented)
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
@@ -685,7 +686,7 @@ def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
 
 
-def decode_data_item_not_implemented(data: bytes) -> DataItemSubfield | None:
+def decode_data_item_not_implemented(data: bytes) -> None:
     return None
 
 
