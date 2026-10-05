@@ -729,8 +729,11 @@ def decode_data_item_cat048(item_type: DataItemType, data: bytes) -> DataItemSub
     return CAT048_ITEM_DECODERS[item_type](data)
 
 def decode_data_item_I048_010(data: bytes) -> DataItemSubfield:
-    sac = data[0]
-    sic = data[1]
+    """
+        Identification of the radar station from which the data is received.
+    """
+    sac = data[0] # System Area Code (SAC): 1 octet
+    sic = data[1] # System Identification Code (SIC): 1 octet
     return DataItemSubfield(pos=0, content=[sac, sic])
 
 def decode_data_item_I048_140(data: bytes) -> DataItemSubfield:
@@ -741,6 +744,9 @@ def decode_data_item_I048_140(data: bytes) -> DataItemSubfield:
     return DataItemSubfield(pos=0, content=[time_seconds])
 
 def decode_data_item_I048_020(data: bytes) -> DataItemSubfield:
+    """
+        Type and properties of the target report.
+    """
     octet1 = data[0]
 
     typ = (octet1 >> 5) & 0b111
