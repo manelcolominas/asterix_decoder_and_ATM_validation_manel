@@ -159,14 +159,15 @@ class DataItemType(str, Enum):
 
 
 class DataItemSubfield:
-    __slots__ = ("pos", "content")
+    __slots__ = ("pos","name", "content")
 
-    def __init__(self, pos: int, content: list[Any]):
+    def __init__(self, pos: int, name: str, content: Any):
         self.pos = pos
+        self.name = name # Name of the subfield, e.g. "X", "Y", "Z", "SIC", "SAC", etc.
         self.content = content
 
     def __reduce__(self):
-        return DataItemSubfield, (self.pos, self.content)
+        return DataItemSubfield, (self.pos, self.name, self.content)
 
 
 class DataItemTypeSpec:
@@ -605,15 +606,15 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
             if entry is None:
                 raise ValueError(f"Undefined FRN in FSPEC {fspec} for {category.name}")
 
-            item_type, field_type, fixed_length, end_fn, end_param, decode_fn = entry
+            _, field_type, fixed_length, end_fn, end_param, decode_fn = entry
             if fixed_length is not None:
                 item_end = offset + fixed_length
             else:
                 item_end = end_fn(data, offset, end_param)
 
             if decode_fn is not None:
-                subfield = decode_fn(data[offset:item_end])
-                fields.append(DataField(DataItem(item_type, [subfield]), field_type))
+                item = decode_fn(data[offset:item_end])
+                fields.append(DataField(item, field_type))
 
             offset = item_end
 
@@ -686,100 +687,118 @@ def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
 
 
-def decode_data_item_not_implemented(data: bytes) -> None:
-    return None
+def decode_data_item_not_implemented(data: bytes) -> DataItem:
+    raise NotImplementedError("Decoder for this data item is not implemented")
 
 
 ######################
 ######################  CAT021
 
-def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItem:
     return CAT021_ITEM_DECODERS[item_type](data)
 
-def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 ######################  CAT048
 ######################  CAT048
-def decode_data_item_cat048(item_type: DataItemType, data: bytes) -> DataItemSubfield:
+def decode_data_item_cat048(item_type: DataItemType, data: bytes) -> DataItem:
     return CAT048_ITEM_DECODERS[item_type](data)
 
-def decode_data_item_I048_010(data: bytes) -> DataItemSubfield:
-    sac = data[0]
-    sic = data[1]
-    return DataItemSubfield(pos=0, content=[sac, sic])
+def decode_data_item_I048_010(item_type: DataItemType, data: bytes) -> DataItem:
+    """
+        Identification of the radar station from which the data is received.
+    """
+    sac = data[0] # System Area Code (SAC): 1 octet
+    sic = data[1] # System Identification Code (SIC): 1 octet
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac), DataItemSubfield(pos=1, name="SIC", content=sic)])
 
-def decode_data_item_I048_140(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Day: 3 octets que formen un enter sense signe
     value = int.from_bytes(data[0:3], "big")
     # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
-    time_seconds = value / 128
-    return DataItemSubfield(pos=0, content=[time_seconds])
+    absolute_time_stamping = value / 128
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="absolute_time_stamping", content=[absolute_time_stamping])])
 
-def decode_data_item_I048_020(data: bytes) -> DataItemSubfield:
-    octet1 = data[0]
+def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
+    """
+        Type and properties of the target report.
+    """
 
-    typ = (octet1 >> 5) & 0b111
-    sim = (octet1 >> 4) & 0b1
-    rdp = (octet1 >> 3) & 0b1
-    spi = (octet1 >> 2) & 0b1
-    rab = (octet1 >> 1) & 0b1
-    fx = octet1 & 0b1
+    idx = 0
+    octet = data[idx]
+    idx += 1
 
-    content = [typ, sim, rdp, spi, rab]
+    subfields = [
+        DataItemSubfield(pos=0, name="typ", content=(octet >> 5) & 0b111),
+        DataItemSubfield(pos=1, name="sim", content=(octet >> 4) & 0b1),
+        DataItemSubfield(pos=2, name="rdp", content=(octet >> 3) & 0b1),
+        DataItemSubfield(pos=3, name="spi", content=(octet >> 2) & 0b1),
+        DataItemSubfield(pos=4, name="rab", content=(octet >> 1) & 0b1),
+    ]
+    fx = octet & 0b1
+    pos = len(subfields)
 
-    if fx == 1:
-        octet2 = data[1]
+    extent_index = 1
+    while fx == 1:
+        octet = data[idx]
+        idx += 1
 
-        tst = (octet2 >> 7) & 0b1
-        err = (octet2 >> 6) & 0b1
-        xpp = (octet2 >> 5) & 0b1
-        me = (octet2 >> 4) & 0b1
-        mi = (octet2 >> 3) & 0b1
-        foe_fri = (octet2 >> 1) & 0b11
-        fx2 = octet2 & 0b1
+        if extent_index == 1:
+            extent_subfields = (
+                ("tst", (octet >> 7) & 0b1),
+                ("err", (octet >> 6) & 0b1),
+                ("xpp", (octet >> 5) & 0b1),
+                ("me", (octet >> 4) & 0b1),
+                ("mi", (octet >> 3) & 0b1),
+                ("foe_fri", (octet >> 1) & 0b11),
+            )
+        elif extent_index == 2:
+            extent_subfields = (
+                ("adsb", (octet >> 6) & 0b11),
+                ("scn", (octet >> 4) & 0b11),
+                ("pai", (octet >> 2) & 0b11),
+                ("spare", (octet >> 1) & 0b1),
+            )
+        else:
+            # preserve unknown further extents as raw octet values
+            extent_subfields = (("raw_octet", octet),)
 
-        content.extend([tst, err, xpp, me, mi, foe_fri])
+        subfields.extend(
+            DataItemSubfield(pos=pos + index, name=name, content=value)
+            for index, (name, value) in enumerate(extent_subfields)
+        )
+        pos += len(extent_subfields)
+        fx = octet & 0b1
+        extent_index += 1
 
-        if fx2 == 1:
-            octet3 = data[2]
+    return DataItem(item_type, subfields)
 
-            ads_b = (octet3 >> 6) & 0b11
-            scn = (octet3 >> 4) & 0b11
-            pai = (octet3 >> 2) & 0b11
-            fx3 = octet3 & 0b1
-
-            content.extend([ads_b, scn, pai])
-
-    return DataItemSubfield(pos=0, content=content)
-
-def decode_data_item_I048_040(data: bytes) -> DataItemSubfield:
-    if len(data) != 4:
-        raise ValueError(f"I048/040 requires 4 octets, got {len(data)}")
+def decode_data_item_I048_040(item_type: DataItemType, data: bytes) -> DataItem:
 
     rho_raw = int.from_bytes(data[0:2], byteorder="big")
     theta_raw = int.from_bytes(data[2:4], byteorder="big")
@@ -787,12 +806,12 @@ def decode_data_item_I048_040(data: bytes) -> DataItemSubfield:
     rho_nm = rho_raw / 256
     theta_deg = theta_raw * 360 / 65536
 
-    return DataItemSubfield(pos=1, content=[rho_nm, theta_deg])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="rho_nm", content=rho_nm), DataItemSubfield(pos=1, name="theta_deg", content=theta_deg)])
     
-def decode_data_item_I048_070(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_070(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_090(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
     # Flight Level: ajuntem els 2 octets en un sol numero de 16 bits
     value = int.from_bytes(data[0:2], "big")
     # Bit 16: V (0 = validat, 1 = no validat)
@@ -806,32 +825,31 @@ def decode_data_item_I048_090(data: bytes) -> DataItemSubfield:
         fl = fl - 0x4000
     # LSB = 1/4 FL
     flight_level = fl / 4
-    return DataItemSubfield(pos=0, content=[v, g, flight_level])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="flight_level", content=flight_level)])
 
-def decode_data_item_I048_130(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_220(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_240(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_250(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_161(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_200(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_170(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
-def decode_data_item_I048_230(data: bytes) -> DataItemSubfield:
+def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     pass
-
 
 ######################  Item decoder lookup
 
@@ -850,20 +868,20 @@ CAT021_ITEM_DECODERS = {
 }
 
 CAT048_ITEM_DECODERS = {
-    DataItemType.I048_010: decode_data_item_I048_010,
-    DataItemType.I048_140: decode_data_item_I048_140,
-    DataItemType.I048_020: decode_data_item_I048_020,
-    DataItemType.I048_040: decode_data_item_I048_040,
-    DataItemType.I048_070: decode_data_item_I048_070,
-    DataItemType.I048_090: decode_data_item_I048_090,
-    DataItemType.I048_130: decode_data_item_I048_130,
-    DataItemType.I048_220: decode_data_item_I048_220,
-    DataItemType.I048_240: decode_data_item_I048_240,
-    DataItemType.I048_250: decode_data_item_I048_250,
-    DataItemType.I048_161: decode_data_item_I048_161,
-    DataItemType.I048_200: decode_data_item_I048_200,
-    DataItemType.I048_170: decode_data_item_I048_170,
-    DataItemType.I048_230: decode_data_item_I048_230,
+    DataItemType.I048_010: partial(decode_data_item_I048_010, DataItemType.I048_010),
+    DataItemType.I048_140: partial(decode_data_item_I048_140, DataItemType.I048_140),
+    DataItemType.I048_020: partial(decode_data_item_I048_020, DataItemType.I048_020),
+    DataItemType.I048_040: partial(decode_data_item_I048_040, DataItemType.I048_040),
+    DataItemType.I048_070: partial(decode_data_item_I048_070, DataItemType.I048_070),
+    DataItemType.I048_090: partial(decode_data_item_I048_090, DataItemType.I048_090),
+    DataItemType.I048_130: partial(decode_data_item_I048_130, DataItemType.I048_130),
+    DataItemType.I048_220: partial(decode_data_item_I048_220, DataItemType.I048_220),
+    DataItemType.I048_240: partial(decode_data_item_I048_240, DataItemType.I048_240),
+    DataItemType.I048_250: partial(decode_data_item_I048_250, DataItemType.I048_250),
+    DataItemType.I048_161: partial(decode_data_item_I048_161, DataItemType.I048_161),
+    DataItemType.I048_200: partial(decode_data_item_I048_200, DataItemType.I048_200),
+    DataItemType.I048_170: partial(decode_data_item_I048_170, DataItemType.I048_170),
+    DataItemType.I048_230: partial(decode_data_item_I048_230, DataItemType.I048_230),
 }
 
 ITEM_DECODERS = {
