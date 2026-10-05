@@ -705,7 +705,26 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(data[0:2], "big")
+
+    # Extract bits according to the specification
+    v = (value >> 15) & 1  # Bit 16: Code validation (0=valid, 1=not validated)
+    g = (value >> 14) & 1  # Bit 15: Garbled code
+    l = (value >> 13) & 1  # Bit 14: Mode-3/A code extraction (0=derived, 1=not extracted)
+    # Bit 13: Spare (not used)
+
+    # Bits 12-1: Mode-3/A code (12 bits forming 4 octal digits)
+    mode3a_code = value & 0x0FFF  # Extract bits 12-1 (12 bits total)
+
+    # Convert to octal string representation (4 digits)
+    mode3a_octal = format(mode3a_code, '04o')
+
+    return DataItem(item_type, [
+        DataItemSubfield(pos=0, name="V", content=v),
+        DataItemSubfield(pos=1, name="G", content=g),
+        DataItemSubfield(pos=2, name="L", content=l),
+        DataItemSubfield(pos=3, name="Mode3A", content=mode3a_octal)
+    ])
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Message Reception for Position: 3 octets forming an unsigned integer
@@ -838,7 +857,33 @@ def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    # 6-bit character encoding table for aircraft identification
+    # Characters are encoded on 6 bits each (0-63)
+    charset = " ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_0123456789!\"#$%&'()*+,-./;<=>?"
+
+    # Read 6 octets as a 48-bit integer
+    value = int.from_bytes(data[0:6], byteorder="big")
+
+    # Extract 8 characters, each 6 bits
+    characters = []
+    for i in range(8):
+        # Extract 6-bit value from the right position
+        # Character 1 is bits 48-43, Character 2 is bits 42-37, etc.
+        shift = 42 - (i * 6)
+        char_code = (value >> shift) & 0x3F  # 0x3F = 0b111111 (6 bits)
+
+        # Map 6-bit code to ASCII character
+        if char_code < len(charset):
+            characters.append(charset[char_code])
+        else:
+            characters.append("?")  # Invalid character
+
+    # Join characters into aircraft identification string
+    aircraft_id = "".join(characters)
+
+    return DataItem(item_type, [
+        DataItemSubfield(pos=0, name="Aircraft Identification", content=aircraft_id)
+    ])
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -847,7 +892,16 @@ def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
+    heading_raw = int.from_bytes(data[2:4], byteorder="big")
+
+    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt
+    groundspeed_nms = groundspeed_raw / 16384.0
+
+    # Calculated Heading: LSB = 360°/2^16 ≈ 0.0055°
+    heading_deg = heading_raw * 360.0 / 65536.0
+
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Calculated Groundspeed", content=groundspeed_nms),DataItemSubfield(pos=1, name="Calculated Heading", content=heading_deg)])
 
 def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
