@@ -698,7 +698,9 @@ def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItem:
     return CAT021_ITEM_DECODERS[item_type](data)
 
 def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    sac = data[0]  # System Area Code (SAC): 1 octet
+    sic = data[1]  # System Identification Code (SIC): 1 octet
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac),DataItemSubfield(pos=1, name="SIC", content=sic)])
 
 def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     pass
