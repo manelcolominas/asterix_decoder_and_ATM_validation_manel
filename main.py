@@ -434,25 +434,16 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
     # Splits the file into contiguous chunks of roughly chunk_size bytes, always
     # cut at message boundaries. Sending a few big bytes objects to the workers is
     # much cheaper than pickling one bytes object per message.
-    if chunk_size < 1:
-        raise ValueError("chunk_size must be at least 1")
 
     data_len = len(data)
     chunk_start = 0
     offset = 0
 
     while offset < data_len:
-        if offset + 3 > data_len:
-            raise ValueError(f"Incomplete ASTERIX header at offset {offset}")
 
         length = (data[offset + 1] << 8) | data[offset + 2]
 
-        if length < 3:
-            raise ValueError(f"Invalid ASTERIX message length {length} at offset {offset}")
-
         offset += length
-        if offset > data_len:
-            raise ValueError(f"Incomplete ASTERIX message at offset {offset - length}")
 
         if offset - chunk_start >= chunk_size:
             yield data[chunk_start:offset]
@@ -595,17 +586,12 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
             fspec += fspec_bits[fspec_octet]
             if k < dispatch_len:
                 present += dispatch[k][fspec_octet]
-            elif fspec_octet & 0xFE:
-                raise ValueError(f"Unknown FRN in FSPEC octet {k + 1} for {category.name}")
             k += 1
             if not fspec_octet & 1:
                 break
 
         fields: list[DataField] = []
         for entry in present:
-            if entry is None:
-                raise ValueError(f"Undefined FRN in FSPEC {fspec} for {category.name}")
-
             _, field_type, fixed_length, end_fn, end_param, decode_fn = entry
             if fixed_length is not None:
                 item_end = offset + fixed_length
@@ -886,7 +872,33 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     ])
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    if not data:
+        return DataItem(item_type, [DataItemSubfield(pos=0, name="REP", content=0)])
+
+    rep = data[0]
+    subfields = [DataItemSubfield(pos=0, name="REP", content=rep)]
+
+    offset = 1
+    decoded_count = 0
+
+    for _ in range(rep):
+
+        bds_data_raw = data[offset:offset + 7]
+        bds_code = data[offset + 7]
+
+        bds1 = (bds_code >> 4) & 0x0F
+        bds2 = bds_code & 0x0F
+
+        # Only decode BDS registers 4/0, 5/0 and 6/0
+        if bds1 in (4, 5, 6) and bds2 == 0:
+            bds_data = int.from_bytes(bds_data_raw, byteorder="big")
+
+            subfields.append(DataItemSubfield(pos=len(subfields),name=f"BDS{bds1}/{bds2}",content=bds_data))
+            decoded_count += 1
+
+        offset += 8
+
+    return DataItem(item_type, subfields)
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     pass
