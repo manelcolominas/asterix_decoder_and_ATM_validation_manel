@@ -965,89 +965,90 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     """
         BDS Register Data as extracted from the aircraft transponder.
-        Only the contents of BDS 4,0, 5,0 and 6,0 are decoded.
+        Only BDS registers 4,0, 5,0 and 6,0 are decoded; any other register is skipped.
     """
 
     idx = 0
-    rep = data[idx]
+    rep = data[idx] # bits-72/65 (REP): Repetition factor
     idx += 1
 
-    subfields = [DataItemSubfield(pos=0, name="rep", content=rep)]
-    pos = len(subfields)
+    subfields = [DataItemSubfield(pos=0, name="REP", content=rep)]
 
+    # Each BDS Register: 7 octets of BDS Register Data + 1 octet of BDS Register code
     for _ in range(rep):
-        # 7 octets of BDS Register Data (56-bit MB field) + 1 octet with BDS1 (bits 8/5) and BDS2 (bits 4/1)
-        mb = int.from_bytes(data[idx:idx + 7], "big")
-        bds1 = (data[idx + 7] >> 4) & 0b1111
-        bds2 = data[idx + 7] & 0b1111
+        bds_data = int.from_bytes(data[idx:idx + 7], "big") # bits-64/9 (BDSDATA): 56-bit message conveying BDS Register Data
+        bds1 = (data[idx + 7] >> 4) & 0b1111 # bits-8/5 (BDS1): BDS Register Address 1
+        bds2 = data[idx + 7] & 0b1111 # bits-4/1 (BDS2): BDS Register Address 2
         idx += 8
 
-        register_subfields = [("bds1", bds1), ("bds2", bds2)]
-        if (bds1, bds2) == (4, 0):
-            register_subfields.extend(decode_bds_40(mb))
-        elif (bds1, bds2) == (5, 0):
-            register_subfields.extend(decode_bds_50(mb))
-        elif (bds1, bds2) == (6, 0):
-            register_subfields.extend(decode_bds_60(mb))
+        bds_decoder = BDS_DECODERS.get((bds1, bds2))
+        if bds_decoder is None:
+            continue
 
-        subfields.extend(
-            DataItemSubfield(pos=pos + index, name=name, content=value)
-            for index, (name, value) in enumerate(register_subfields)
-        )
-        pos += len(register_subfields)
+        name, decode_bds = bds_decoder
+        subfields.append(DataItemSubfield(pos=len(subfields), name=name, content=decode_bds(bds_data)))
 
     return DataItem(item_type, subfields)
 
-def mb_bits(mb: int, first_bit: int, last_bit: int) -> int:
-    # Bits of the 56-bit MB field, numbered 1 (MSB) to 56 (LSB) as in ICAO Doc 9871
-    return (mb >> (56 - last_bit)) & ((1 << (last_bit - first_bit + 1)) - 1)
+def bds_bits(bds_data: int, first_bit: int, last_bit: int) -> int:
+    # Bits of the 56-bit BDS Register Data, numbered 1 (MSB) to 56 (LSB) as in ICAO Doc 9871 Appendix A
+    return (bds_data >> (56 - last_bit)) & ((1 << (last_bit - first_bit + 1)) - 1)
 
-def decode_bds_40(mb: int) -> list[tuple[str, Any]]:
-    # ICAO Doc 9871 Table A-2-64: Selected vertical intention
-    return [
-        ("mcp_fcu_selected_altitude_status", mb_bits(mb, 1, 1)),
-        ("mcp_fcu_selected_altitude", mb_bits(mb, 2, 13) * 16),  # ft
-        ("fms_selected_altitude_status", mb_bits(mb, 14, 14)),
-        ("fms_selected_altitude", mb_bits(mb, 15, 26) * 16),  # ft
-        ("barometric_pressure_setting_status", mb_bits(mb, 27, 27)),
-        ("barometric_pressure_setting", mb_bits(mb, 28, 39) * 0.1 + 800),  # mb
-        ("mcp_fcu_mode_bits_status", mb_bits(mb, 48, 48)),
-        ("vnav_mode", mb_bits(mb, 49, 49)),
-        ("alt_hold_mode", mb_bits(mb, 50, 50)),
-        ("approach_mode", mb_bits(mb, 51, 51)),
-        ("target_alt_source_status", mb_bits(mb, 54, 54)),
-        ("target_alt_source", mb_bits(mb, 55, 56)),
-    ]
+def decode_bds_40(bds_data: int) -> dict[str, Any]:
+    # ICAO Doc 9871 Table A-2-64: BDS 4,0 Selected vertical intention
+    return {
+        "MCP_FCU_SELECTED_ALTITUDE_STATUS": bds_bits(bds_data, 1, 1),
+        "MCP_FCU_SELECTED_ALTITUDE": bds_bits(bds_data, 2, 13) * 16, # ft, LSB = 16 ft
+        "FMS_SELECTED_ALTITUDE_STATUS": bds_bits(bds_data, 14, 14),
+        "FMS_SELECTED_ALTITUDE": bds_bits(bds_data, 15, 26) * 16, # ft, LSB = 16 ft
+        "BAROMETRIC_PRESSURE_SETTING_STATUS": bds_bits(bds_data, 27, 27),
+        "BAROMETRIC_PRESSURE_SETTING": bds_bits(bds_data, 28, 39) * 0.1 + 800, # mb, LSB = 0.1 mb, field is "minus 800 mb"
+        "MCP_FCU_MODE_BITS_STATUS": bds_bits(bds_data, 48, 48),
+        "VNAV_MODE": bds_bits(bds_data, 49, 49),
+        "ALT_HOLD_MODE": bds_bits(bds_data, 50, 50),
+        "APPROACH_MODE": bds_bits(bds_data, 51, 51),
+        "TARGET_ALT_SOURCE_STATUS": bds_bits(bds_data, 54, 54),
+        "TARGET_ALT_SOURCE": bds_bits(bds_data, 55, 56),
+    }
 
-def decode_bds_50(mb: int) -> list[tuple[str, Any]]:
-    # ICAO Doc 9871 Table A-2-80: Track and turn report (sign bit + magnitude in two's complement)
-    return [
-        ("roll_angle_status", mb_bits(mb, 1, 1)),
-        ("roll_angle", twos_complement(mb_bits(mb, 2, 11), 10) * 45 / 256),  # deg
-        ("true_track_angle_status", mb_bits(mb, 12, 12)),
-        ("true_track_angle", twos_complement(mb_bits(mb, 13, 23), 11) * 90 / 512),  # deg
-        ("ground_speed_status", mb_bits(mb, 24, 24)),
-        ("ground_speed", mb_bits(mb, 25, 34) * 1024 / 512),  # kt
-        ("track_angle_rate_status", mb_bits(mb, 35, 35)),
-        ("track_angle_rate", twos_complement(mb_bits(mb, 36, 45), 10) * 8 / 256),  # deg/s
-        ("true_airspeed_status", mb_bits(mb, 46, 46)),
-        ("true_airspeed", mb_bits(mb, 47, 56) * 2),  # kt
-    ]
+def decode_bds_50(bds_data: int) -> dict[str, Any]:
+    # ICAO Doc 9871 Table A-2-80: BDS 5,0 Track and turn report
+    # Signed fields: SIGN bit + magnitude, decoded together in two's complement
+    return {
+        "ROLL_ANGLE_STATUS": bds_bits(bds_data, 1, 1),
+        "ROLL_ANGLE": twos_complement(bds_bits(bds_data, 2, 11), 10) * 45 / 256, # deg, LSB = 45/256 deg
+        "TRUE_TRACK_ANGLE_STATUS": bds_bits(bds_data, 12, 12),
+        "TRUE_TRACK_ANGLE": twos_complement(bds_bits(bds_data, 13, 23), 11) * 90 / 512, # deg, LSB = 90/512 deg
+        "GROUND_SPEED_STATUS": bds_bits(bds_data, 24, 24),
+        "GROUND_SPEED": bds_bits(bds_data, 25, 34) * 1024 / 512, # kt, LSB = 1024/512 kt
+        "TRACK_ANGLE_RATE_STATUS": bds_bits(bds_data, 35, 35),
+        "TRACK_ANGLE_RATE": twos_complement(bds_bits(bds_data, 36, 45), 10) * 8 / 256, # deg/s, LSB = 8/256 deg/s
+        "TRUE_AIRSPEED_STATUS": bds_bits(bds_data, 46, 46),
+        "TRUE_AIRSPEED": bds_bits(bds_data, 47, 56) * 2, # kt, LSB = 2 kt
+    }
 
-def decode_bds_60(mb: int) -> list[tuple[str, Any]]:
-    # ICAO Doc 9871 Table A-2-96: Heading and speed report (sign bit + magnitude in two's complement)
-    return [
-        ("magnetic_heading_status", mb_bits(mb, 1, 1)),
-        ("magnetic_heading", twos_complement(mb_bits(mb, 2, 12), 11) * 90 / 512),  # deg
-        ("indicated_airspeed_status", mb_bits(mb, 13, 13)),
-        ("indicated_airspeed", mb_bits(mb, 14, 23)),  # kt
-        ("mach_status", mb_bits(mb, 24, 24)),
-        ("mach", mb_bits(mb, 25, 34) * 2.048 / 512),
-        ("barometric_altitude_rate_status", mb_bits(mb, 35, 35)),
-        ("barometric_altitude_rate", twos_complement(mb_bits(mb, 36, 45), 10) * 32),  # ft/min
-        ("inertial_vertical_velocity_status", mb_bits(mb, 46, 46)),
-        ("inertial_vertical_velocity", twos_complement(mb_bits(mb, 47, 56), 10) * 32),  # ft/min
-    ]
+def decode_bds_60(bds_data: int) -> dict[str, Any]:
+    # ICAO Doc 9871 Table A-2-96: BDS 6,0 Heading and speed report
+    # Signed fields: SIGN bit + magnitude, decoded together in two's complement
+    return {
+        "MAGNETIC_HEADING_STATUS": bds_bits(bds_data, 1, 1),
+        "MAGNETIC_HEADING": twos_complement(bds_bits(bds_data, 2, 12), 11) * 90 / 512, # deg, LSB = 90/512 deg
+        "INDICATED_AIRSPEED_STATUS": bds_bits(bds_data, 13, 13),
+        "INDICATED_AIRSPEED": bds_bits(bds_data, 14, 23), # kt, LSB = 1 kt
+        "MACH_STATUS": bds_bits(bds_data, 24, 24),
+        "MACH": bds_bits(bds_data, 25, 34) * 2.048 / 512, # LSB = 2.048/512 Mach
+        "BAROMETRIC_ALTITUDE_RATE_STATUS": bds_bits(bds_data, 35, 35),
+        "BAROMETRIC_ALTITUDE_RATE": twos_complement(bds_bits(bds_data, 36, 45), 10) * 32, # ft/min, LSB = 32 ft/min
+        "INERTIAL_VERTICAL_VELOCITY_STATUS": bds_bits(bds_data, 46, 46),
+        "INERTIAL_VERTICAL_VELOCITY": twos_complement(bds_bits(bds_data, 47, 56), 10) * 32, # ft/min, LSB = 32 ft/min
+    }
+
+# (BDS1, BDS2) -> (subfield name, decoder). Registers not listed here are not decoded.
+BDS_DECODERS = {
+    (4, 0): ("BDS 4,0", decode_bds_40),
+    (5, 0): ("BDS 5,0", decode_bds_50),
+    (6, 0): ("BDS 6,0", decode_bds_60),
+}
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     pass
