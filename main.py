@@ -687,9 +687,8 @@ def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
 
 
-def decode_data_item_not_implemented(data: bytes) -> DataItem:
-    raise NotImplementedError("Decoder for this data item is not implemented")
-
+def decode_data_item_not_implemented(data: bytes) -> None:
+    return None
 
 ######################
 ######################  CAT021
@@ -709,7 +708,11 @@ def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    # Time of Message Reception for Position: 3 octets forming an unsigned integer
+    value = int.from_bytes(data[0:3], "big")
+    # LSB = 1/128 s -> convert to seconds since midnight (UTC)
+    time_of_message_reception = value / 128.0
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Time of Message Reception", content=time_of_message_reception)])
 
 def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -718,7 +721,9 @@ def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(data[0:2], "big", signed=True)
+    flight_level = value / 4.0
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Flight Level", content=flight_level)])
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -744,7 +749,7 @@ def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:3], "big")
     # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
     absolute_time_stamping = value / 128
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="absolute_time_stamping", content=[absolute_time_stamping])])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Absolute Time Stamping", content=[absolute_time_stamping])])
 
 def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -756,11 +761,11 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     idx += 1
 
     subfields = [
-        DataItemSubfield(pos=0, name="typ", content=(octet >> 5) & 0b111),
-        DataItemSubfield(pos=1, name="sim", content=(octet >> 4) & 0b1),
-        DataItemSubfield(pos=2, name="rdp", content=(octet >> 3) & 0b1),
-        DataItemSubfield(pos=3, name="spi", content=(octet >> 2) & 0b1),
-        DataItemSubfield(pos=4, name="rab", content=(octet >> 1) & 0b1),
+        DataItemSubfield(pos=0, name="TYP", content=(octet >> 5) & 0b111),
+        DataItemSubfield(pos=1, name="SIM", content=(octet >> 4) & 0b1),
+        DataItemSubfield(pos=2, name="RDP", content=(octet >> 3) & 0b1),
+        DataItemSubfield(pos=3, name="SPI", content=(octet >> 2) & 0b1),
+        DataItemSubfield(pos=4, name="RAB", content=(octet >> 1) & 0b1),
     ]
     fx = octet & 0b1
     pos = len(subfields)
@@ -772,28 +777,25 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
 
         if extent_index == 1:
             extent_subfields = (
-                ("tst", (octet >> 7) & 0b1),
-                ("err", (octet >> 6) & 0b1),
-                ("xpp", (octet >> 5) & 0b1),
-                ("me", (octet >> 4) & 0b1),
-                ("mi", (octet >> 3) & 0b1),
-                ("foe_fri", (octet >> 1) & 0b11),
+                ("TST", (octet >> 7) & 0b1),
+                ("ERR", (octet >> 6) & 0b1),
+                ("XPP", (octet >> 5) & 0b1),
+                ("ME", (octet >> 4) & 0b1),
+                ("MI", (octet >> 3) & 0b1),
+                ("FOE/FRI", (octet >> 1) & 0b11),
             )
         elif extent_index == 2:
             extent_subfields = (
-                ("adsb", (octet >> 6) & 0b11),
-                ("scn", (octet >> 4) & 0b11),
-                ("pai", (octet >> 2) & 0b11),
-                ("spare", (octet >> 1) & 0b1),
+                ("ADSB", (octet >> 6) & 0b11),
+                ("SCN", (octet >> 4) & 0b11),
+                ("PAI", (octet >> 2) & 0b11),
+                ("SPARE", (octet >> 1) & 0b1),
             )
         else:
             # preserve unknown further extents as raw octet values
             extent_subfields = (("raw_octet", octet),)
 
-        subfields.extend(
-            DataItemSubfield(pos=pos + index, name=name, content=value)
-            for index, (name, value) in enumerate(extent_subfields)
-        )
+        subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
         pos += len(extent_subfields)
         fx = octet & 0b1
         extent_index += 1
@@ -808,7 +810,7 @@ def decode_data_item_I048_040(item_type: DataItemType, data: bytes) -> DataItem:
     rho_nm = rho_raw / 256
     theta_deg = theta_raw * 360 / 65536
 
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="rho_nm", content=rho_nm), DataItemSubfield(pos=1, name="theta_deg", content=theta_deg)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="RHO", content=rho_nm), DataItemSubfield(pos=1, name="THETA", content=theta_deg)])
     
 def decode_data_item_I048_070(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -827,7 +829,7 @@ def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
         fl = fl - 0x4000
     # LSB = 1/4 FL
     flight_level = fl / 4
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="flight_level", content=flight_level)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="Flight Level", content=flight_level)])
 
 def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
