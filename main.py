@@ -1327,7 +1327,21 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    aircraft_address = int.from_bytes(
+        data[0:3],
+        byteorder="big"
+    )
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Aircraft Address",
+                content=aircraft_address
+            )
+        ]
+    )
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     pass
