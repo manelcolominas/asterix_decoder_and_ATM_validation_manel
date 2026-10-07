@@ -1336,7 +1336,23 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(
+        data[0:2],
+        byteorder="big"
+    )
+
+    track_number = value & 0x0FFF
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Track Number",
+                content=track_number
+            )
+        ]
+    )
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     pass
