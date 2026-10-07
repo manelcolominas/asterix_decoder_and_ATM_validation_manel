@@ -727,7 +727,38 @@ def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    latitude_raw = int.from_bytes(
+        data[0:4],
+        byteorder="big",
+        signed=True
+    )
+
+    longitude_raw = int.from_bytes(
+        data[4:8],
+        byteorder="big",
+        signed=True
+    )
+
+    lsb = 180.0 / (2 ** 30)
+
+    latitude = latitude_raw * lsb
+    longitude = longitude_raw * lsb
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Latitude",
+                content=latitude
+            ),
+            DataItemSubfield(
+                pos=4,
+                name="Longitude",
+                content=longitude
+            )
+        ]
+    )
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     pass
