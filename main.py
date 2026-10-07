@@ -1375,7 +1375,65 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(
+        data[0:2],
+        byteorder="big"
+    )
+
+    com = (value >> 13) & 0b111
+    stat = (value >> 10) & 0b111
+    si = (value >> 9) & 0b1
+    mssc = (value >> 7) & 0b1
+    arc = (value >> 6) & 0b1
+    aic = (value >> 5) & 0b1
+    b1a = (value >> 4) & 0b1
+    b1b = value & 0b1111
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="COM",
+                content=com
+            ),
+            DataItemSubfield(
+                pos=0,
+                name="STAT",
+                content=stat
+            ),
+            DataItemSubfield(
+                pos=0,
+                name="SI",
+                content=si
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="MSSC",
+                content=mssc
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="ARC",
+                content=arc
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="AIC",
+                content=aic
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="B1A",
+                content=b1a
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="B1B",
+                content=b1b
+            )
+        ]
+    )
 
 ######################  Item decoder lookup
 
