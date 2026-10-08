@@ -1154,7 +1154,6 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     """
         Type and properties of the target report.
     """
-
     idx = 0
     octet = data[idx]
     idx += 1
@@ -1212,7 +1211,25 @@ def decode_data_item_I048_040(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="RHO", content=rho_nm), DataItemSubfield(pos=1, name="THETA", content=theta_deg)])
     
 def decode_data_item_I048_070(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    # Mode-3/A Code in Octal Representation
+    value = int.from_bytes(data[0:2], "big")
+    # Bit 16: V (0 = validat, 1 = no validat)
+    v = (value >> 15) & 1
+    # Bit 15: G (0 = per defecte, 1 = garbled)
+    g = (value >> 14) & 1
+    # Bit 14: L (0 = mode-3/A derived, 1 = not extracted)
+    l = (value >> 13) & 1
+    # Bits 12-1: Mode-3/A code in octal representation (12 bits)
+    mode3a_code = value & 0xFFF
+    # Convert to octal string representation (4 digits)
+    mode3a_octal = format(mode3a_code, '04o')
+
+    return DataItem(item_type, [
+        DataItemSubfield(pos=0, name="V", content=v),
+        DataItemSubfield(pos=1, name="G", content=g),
+        DataItemSubfield(pos=2, name="L", content=l),
+        DataItemSubfield(pos=3, name="Mode 3A", content=mode3a_octal)
+    ])
 
 def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
     # Flight Level: ajuntem els 2 octets en un sol numero de 16 bits
