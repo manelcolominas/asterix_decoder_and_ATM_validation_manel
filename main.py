@@ -695,12 +695,7 @@ def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     # Convert to octal string representation (4 digits)
     mode3a_octal = format(mode3a_code, '04o')
 
-    return DataItem(item_type, [
-        DataItemSubfield(pos=0, name="V", content=v),
-        DataItemSubfield(pos=1, name="G", content=g),
-        DataItemSubfield(pos=2, name="L", content=l),
-        DataItemSubfield(pos=3, name="Mode3A", content=mode3a_octal)
-    ])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v), DataItemSubfield(pos=1, name="G", content=g), DataItemSubfield(pos=2, name="L", content=l), DataItemSubfield(pos=3, name="Mode3A", content=mode3a_octal)])
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Message Reception for Position: 3 octets forming an unsigned integer
@@ -713,38 +708,16 @@ def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
-    latitude_raw = int.from_bytes(
-        data[0:4],
-        byteorder="big",
-        signed=True
-    )
+    latitude_raw = int.from_bytes(data[0:4], byteorder="big", signed=True)
 
-    longitude_raw = int.from_bytes(
-        data[4:8],
-        byteorder="big",
-        signed=True
-    )
+    longitude_raw = int.from_bytes(data[4:8], byteorder="big",signed=True)
 
     lsb = 180.0 / (2 ** 30)
 
     latitude = latitude_raw * lsb
     longitude = longitude_raw * lsb
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="Latitude",
-                content=latitude
-            ),
-            DataItemSubfield(
-                pos=4,
-                name="Longitude",
-                content=longitude
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0,name="Latitude",content=latitude),DataItemSubfield(pos=4,name="Longitude",content=longitude)])
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
@@ -771,13 +744,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         bps = (value & 0x0FFF) * 0.1
 
-        subfields.append(
-            DataItemSubfield(
-                pos=offset,
-                name="BPS",
-                content=bps
-            )
-        )
+        subfields.append(DataItemSubfield(pos=offset,name="BPS",content=bps))
 
         offset += 2
 
@@ -789,17 +756,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         stat = (value >> 10) & 0b1
         selected_heading = (value & 0x03FF) * 0.703125
 
-        subfields.append(
-            DataItemSubfield(
-                pos=offset,
-                name="SelH",
-                content={
-                    "HRD": hrd,
-                    "Stat": stat,
-                    "Selected Heading": selected_heading
-                }
-            )
-        )
+        subfields.append(DataItemSubfield(pos=offset,name="SelH", content={"HRD": hrd,"Stat": stat,"Selected Heading": selected_heading}))
 
         offset += 2
 
@@ -814,20 +771,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         mfm_ep = (value >> 3) & 0b1
         mfm_val = (value >> 2) & 0b1
 
-        subfields.append(
-            DataItemSubfield(
-                pos=offset,
-                name="NAV",
-                content={
-                    "AP": ap,
-                    "VN": vn,
-                    "AH": ah,
-                    "AM": am,
-                    "MFM_EP": mfm_ep,
-                    "MFM_VAL": mfm_val
-                }
-            )
-        )
+        subfields.append(DataItemSubfield(pos=offset,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
 
         offset += 1
 
@@ -836,20 +780,11 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         value = data[offset]
 
         lateral_direction = (value >> 7) & 0b1
-        lateral_magnitude = (value >> 5) & 0b11
+        lateral_magnitude = (value >> 6) & 0b11  # FIXED: Changed from >> 5 to >> 6
+
         longitudinal = value & 0b00011111
 
-        subfields.append(
-            DataItemSubfield(
-                pos=offset,
-                name="GAO",
-                content={
-                    "Lateral Direction": lateral_direction,
-                    "Lateral": lateral_magnitude * 2,
-                    "Longitudinal": longitudinal * 2
-                }
-            )
-        )
+        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"Lateral Direction": lateral_direction,"Lateral": lateral_magnitude * 2,"Longitudinal": longitudinal * 2}))
 
         offset += 1
 
@@ -866,14 +801,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         gss = ((value >> 1) & 0x07FF) * 0.125
         fx = value & 0b1
 
-        sgv_content = {
-            "STP": stp,
-            "HTS": hts,
-            "HTT": htt,
-            "HRD": hrd,
-            "GSS": gss,
-            "FX": fx
-        }
+        sgv_content = {"STP": stp, "HTS": hts, "HTT": htt, "HRD": hrd, "GSS": gss, "FX": fx }
 
         offset += 2
 
@@ -889,13 +817,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             offset += 1
 
-        subfields.append(
-            DataItemSubfield(
-                pos=sgv_pos,
-                name="SGV",
-                content=sgv_content
-            )
-        )
+        subfields.append(DataItemSubfield(pos=sgv_pos, name="SGV",content=sgv_content))
 
     # Bit 3 - STA: Aircraft Status
     if items_indicator & 0b00000100:
@@ -906,20 +828,12 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         es = (value >> 7) & 0b1
         uat = (value >> 6) & 0b1
         rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 3) & 0b11
-        rrl_ep = (value >> 2) & 0b1
+        rce_val = (value >> 4) & 0b11  # FIXED: Changed from >> 3 to >> 4
+        rrl_ep = (value >> 3) & 0b1   # FIXED: Changed from >> 2 to >> 3
         rrl_val = (value >> 1) & 0b1
         fx = value & 0b1
 
-        sta_content = {
-            "ES": es,
-            "UAT": uat,
-            "RCE_EP": rce_ep,
-            "RCE_VAL": rce_val,
-            "RRL_EP": rrl_ep,
-            "RRL_VAL": rrl_val,
-            "FX": fx
-        }
+        sta_content = {"ES": es, "UAT": uat, "RCE_EP": rce_ep, "RCE_VAL": rce_val, "RRL_EP": rrl_ep, "RRL_VAL": rrl_val, "FX": fx }
 
         offset += 1
 
@@ -1013,13 +927,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
                             offset += 1
 
-        subfields.append(
-            DataItemSubfield(
-                pos=sta_pos,
-                name="STA",
-                content=sta_content
-            )
-        )
+        subfields.append(DataItemSubfield(pos=sta_pos, name="STA",content=sta_content))
 
     # Bit 2 - TNH: True North Heading
     if items_indicator & 0b00000010:
@@ -1027,13 +935,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         true_north_heading = value * (360.0 / (2 ** 16))
 
-        subfields.append(
-            DataItemSubfield(
-                pos=offset,
-                name="TNH",
-                content=true_north_heading
-            )
-        )
+        subfields.append(DataItemSubfield(pos=offset,name="TNH",content=true_north_heading))
 
         offset += 2
 
@@ -1052,15 +954,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         m2_present = (primary >> 2) & 0b1
         fx = primary & 0b1
 
-        mes_content = {
-            "SUM": sum_present,
-            "PNO": pno_present,
-            "EM1": em1_present,
-            "XP": xp_present,
-            "FOM": fom_present,
-            "M2": m2_present,
-            "FX": fx
-        }
+        mes_content = {"SUM": sum_present, "PNO": pno_present, "EM1": em1_present, "XP": xp_present, "FOM": fom_present, "M2": m2_present, "FX": fx }
 
         offset += 1
 
@@ -1077,42 +971,24 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
             mc = (value >> 1) & 0b1
             po = value & 0b1
 
-            mes_content["SUM_Content"] = {
-                "M5": m5,
-                "ID": id_flag,
-                "DA": da,
-                "M1": m1,
-                "M2": m2,
-                "M3": m3,
-                "MC": mc,
-                "PO": po
-            }
+            mes_content["SUM_Content"] = {"M5": m5, "ID": id_flag, "DA": da, "M1": m1, "M2": m2, "M3": m3, "MC": mc, "PO": po}
 
             offset += 1
 
         # Subfield #2 - Mode 5 PIN / National Origin
         if pno_present == 1:
-            value = int.from_bytes(
-                data[offset:offset + 4],
-                byteorder="big"
-            )
+            value = int.from_bytes(data[offset:offset + 4],byteorder="big")
 
             pin = (value >> 16) & 0x3FFF
             national_origin = value & 0x07FF
 
-            mes_content["PNO_Content"] = {
-                "PIN": pin,
-                "National Origin": national_origin
-            }
+            mes_content["PNO_Content"] = {"PIN": pin,"National Origin": national_origin}
 
             offset += 4
 
         # Subfield #3 - Extended Mode 1 Code
         if em1_present == 1:
-            value = int.from_bytes(
-                data[offset:offset + 2],
-                byteorder="big"
-            )
+            value = int.from_bytes(data[offset:offset + 2],byteorder="big")
 
             v = (value >> 15) & 0b1
             l = (value >> 13) & 0b1
@@ -1126,11 +1002,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             code = f"{a}{b}{c}{d}"
 
-            mes_content["EM1_Content"] = {
-                "V": v,
-                "L": l,
-                "Code": code
-            }
+            mes_content["EM1_Content"] = {"V": v, "L": l, "Code": code}
 
             offset += 2
 
@@ -1145,14 +1017,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
             x2 = (value >> 1) & 0b1
             x1 = value & 0b1
 
-            mes_content["XP_Content"] = {
-                "XP": xp,
-                "X5": x5,
-                "XC": xc,
-                "X3": x3,
-                "X2": x2,
-                "X1": x1
-            }
+            mes_content["XP_Content"] = {"XP": xp, "X5": x5,"XC": xc,"X3": x3,"X2": x2,"X1": x1}
 
             offset += 1
 
@@ -1162,18 +1027,13 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             fom = value & 0b00011111
 
-            mes_content["FOM_Content"] = {
-                "FOM": fom
-            }
+            mes_content["FOM_Content"] = {"FOM": fom}
 
             offset += 1
 
         # Subfield #6 - Mode 2 Code
         if m2_present == 1:
-            value = int.from_bytes(
-                data[offset:offset + 2],
-                byteorder="big"
-            )
+            value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
             v = (value >> 15) & 0b1
             l = (value >> 13) & 0b1
@@ -1187,26 +1047,13 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             code = f"{a}{b}{c}{d}"
 
-            mes_content["M2_Content"] = {
-                "V": v,
-                "L": l,
-                "Code": code
-            }
+            mes_content["M2_Content"] = {"V": v, "L": l, "Code": code }
 
             offset += 2
 
-        subfields.append(
-            DataItemSubfield(
-                pos=mes_pos,
-                name="MES",
-                content=mes_content
-            )
-        )
+        subfields.append(DataItemSubfield(pos=mes_pos, name="MES", content=mes_content))
 
-    return DataItem(
-        item_type,
-        subfields
-    )
+    return DataItem(item_type, subfields)
 
 ######################  CAT048
 ######################  CAT048
@@ -1312,21 +1159,9 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
-    aircraft_address = int.from_bytes(
-        data[0:3],
-        byteorder="big"
-    )
+    aircraft_address = int.from_bytes(data[0:3],byteorder="big")
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="Aircraft Address",
-                content=aircraft_address
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="Aircraft Address", content=aircraft_address)])
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     # 6-bit character encoding table for aircraft identification
@@ -1528,23 +1363,11 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, subfields)
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
-    value = int.from_bytes(
-        data[0:2],
-        byteorder="big"
-    )
+    value = int.from_bytes(data[0:2],byteorder="big")
 
     track_number = value & 0x0FFF
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="Track Number",
-                content=track_number
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="Track Number", content=track_number)])
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
@@ -1562,10 +1385,7 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
-    value = int.from_bytes(
-        data[0:2],
-        byteorder="big"
-    )
+    value = int.from_bytes(data[0:2], byteorder="big")
 
     com = (value >> 13) & 0b111
     stat = (value >> 10) & 0b111
@@ -1576,51 +1396,7 @@ def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     b1a = (value >> 4) & 0b1
     b1b = value & 0b1111
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="COM",
-                content=com
-            ),
-            DataItemSubfield(
-                pos=0,
-                name="STAT",
-                content=stat
-            ),
-            DataItemSubfield(
-                pos=0,
-                name="SI",
-                content=si
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="MSSC",
-                content=mssc
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="ARC",
-                content=arc
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="AIC",
-                content=aic
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="B1A",
-                content=b1a
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="B1B",
-                content=b1b
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="COM", content=com), DataItemSubfield(pos=0, name="STAT", content=stat ), DataItemSubfield(pos=0, name="SI", content=si),DataItemSubfield(pos=1,name="MSSC",content=mssc), DataItemSubfield( pos=1, name="ARC", content=arc), DataItemSubfield(pos=1, name="AIC", content=aic ), DataItemSubfield(pos=1, name="B1A", content=b1a), DataItemSubfield(pos=1,name="B1B",content=b1b)])
 
 ######################  Item decoder lookup
 
