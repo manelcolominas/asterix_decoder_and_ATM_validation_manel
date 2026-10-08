@@ -1363,23 +1363,11 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, subfields)
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
-    value = int.from_bytes(
-        data[0:2],
-        byteorder="big"
-    )
+    value = int.from_bytes(data[0:2],byteorder="big")
 
     track_number = value & 0x0FFF
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="Track Number",
-                content=track_number
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="Track Number", content=track_number)])
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
@@ -1397,10 +1385,7 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
-    value = int.from_bytes(
-        data[0:2],
-        byteorder="big"
-    )
+    value = int.from_bytes(data[0:2], byteorder="big")
 
     com = (value >> 13) & 0b111
     stat = (value >> 10) & 0b111
@@ -1411,51 +1396,7 @@ def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     b1a = (value >> 4) & 0b1
     b1b = value & 0b1111
 
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="COM",
-                content=com
-            ),
-            DataItemSubfield(
-                pos=0,
-                name="STAT",
-                content=stat
-            ),
-            DataItemSubfield(
-                pos=0,
-                name="SI",
-                content=si
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="MSSC",
-                content=mssc
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="ARC",
-                content=arc
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="AIC",
-                content=aic
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="B1A",
-                content=b1a
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="B1B",
-                content=b1b
-            )
-        ]
-    )
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="COM", content=com), DataItemSubfield(pos=0, name="STAT", content=stat ), DataItemSubfield(pos=0, name="SI", content=si),DataItemSubfield(pos=1,name="MSSC",content=mssc), DataItemSubfield( pos=1, name="ARC", content=arc), DataItemSubfield(pos=1, name="AIC", content=aic ), DataItemSubfield(pos=1, name="B1A", content=b1a), DataItemSubfield(pos=1,name="B1B",content=b1b)])
 
 ######################  Item decoder lookup
 
