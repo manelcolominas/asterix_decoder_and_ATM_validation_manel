@@ -189,7 +189,6 @@ ITEM_SPECS = {
     DataItemType.I021_131: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=8),
     DataItemType.I021_145: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_170: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=6),
-    # DataItemType.I021_REF: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
     DataItemType.I021_REF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
     # CAT021 no interessants
@@ -235,9 +234,7 @@ ITEM_SPECS = {
 
     DataItemType.I021_260: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=7),
     DataItemType.I021_400: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
-    # DataItemType.I021_295: DataItemTypeSpec(field_type=DataFieldType.EXTENDED),
     DataItemType.I021_295: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1,)*23),
-    # DataItemType.I021_SPF: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
     DataItemType.I021_SPF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
     # CAT048 interessants
@@ -274,9 +271,6 @@ ITEM_SPECS = {
     DataItemType.I048_050: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I048_065: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I048_060: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-
-    # DataItemType.SP_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
-    # DataItemType.RE_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
 
     DataItemType.SP_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
     DataItemType.RE_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
@@ -546,7 +540,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
         decode_fn = None
         if item_type in INTERESTING_DATA_ITEMS:
             # Look up the function corresponding to `item_type` in the `item_decoders` dictionary; if it does not exist, use `decode_data_item_not_implemented`.
-            decode_fn = item_decoders.get(item_type, decode_data_item_not_implemented)
+            decode_fn = item_decoders.get(item_type, None)
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
 
@@ -671,10 +665,6 @@ def compound_item_end(data: bytes, offset: int, octet_tables: tuple[tuple[int, .
 
 def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
-
-
-def decode_data_item_not_implemented(data: bytes) -> None:
-    return None
 
 ######################
 ######################  CAT021
@@ -867,9 +857,7 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     # Join characters into aircraft identification string
     aircraft_id = "".join(characters)
 
-    return DataItem(item_type, [
-        DataItemSubfield(pos=0, name="Aircraft Identification", content=aircraft_id)
-    ])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Aircraft Identification", content=aircraft_id)])
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     if not data:
