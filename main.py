@@ -1001,11 +1001,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             code = f"{a}{b}{c}{d}"
 
-            mes_content["EM1_Content"] = {
-                "V": v,
-                "L": l,
-                "Code": code
-            }
+            mes_content["EM1_Content"] = {"V": v, "L": l, "Code": code}
 
             offset += 2
 
@@ -1020,14 +1016,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
             x2 = (value >> 1) & 0b1
             x1 = value & 0b1
 
-            mes_content["XP_Content"] = {
-                "XP": xp,
-                "X5": x5,
-                "XC": xc,
-                "X3": x3,
-                "X2": x2,
-                "X1": x1
-            }
+            mes_content["XP_Content"] = {"XP": xp, "X5": x5,"XC": xc,"X3": x3,"X2": x2,"X1": x1}
 
             offset += 1
 
@@ -1037,18 +1026,13 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             fom = value & 0b00011111
 
-            mes_content["FOM_Content"] = {
-                "FOM": fom
-            }
+            mes_content["FOM_Content"] = {"FOM": fom}
 
             offset += 1
 
         # Subfield #6 - Mode 2 Code
         if m2_present == 1:
-            value = int.from_bytes(
-                data[offset:offset + 2],
-                byteorder="big"
-            )
+            value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
             v = (value >> 15) & 0b1
             l = (value >> 13) & 0b1
@@ -1062,26 +1046,13 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             code = f"{a}{b}{c}{d}"
 
-            mes_content["M2_Content"] = {
-                "V": v,
-                "L": l,
-                "Code": code
-            }
+            mes_content["M2_Content"] = {"V": v, "L": l, "Code": code }
 
             offset += 2
 
-        subfields.append(
-            DataItemSubfield(
-                pos=mes_pos,
-                name="MES",
-                content=mes_content
-            )
-        )
+        subfields.append(DataItemSubfield(pos=mes_pos, name="MES", content=mes_content))
 
-    return DataItem(
-        item_type,
-        subfields
-    )
+    return DataItem(item_type, subfields)
 
 ######################  CAT048
 ######################  CAT048
