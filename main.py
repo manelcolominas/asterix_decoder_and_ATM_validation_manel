@@ -780,7 +780,8 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         value = data[offset]
 
         lateral_direction = (value >> 7) & 0b1
-        lateral_magnitude = (value >> 5) & 0b11
+        lateral_magnitude = (value >> 6) & 0b11  # FIXED: Changed from >> 5 to >> 6
+
         longitudinal = value & 0b00011111
 
         subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"Lateral Direction": lateral_direction,"Lateral": lateral_magnitude * 2,"Longitudinal": longitudinal * 2}))
@@ -827,8 +828,8 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         es = (value >> 7) & 0b1
         uat = (value >> 6) & 0b1
         rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 3) & 0b11
-        rrl_ep = (value >> 2) & 0b1
+        rce_val = (value >> 4) & 0b11  # FIXED: Changed from >> 3 to >> 4
+        rrl_ep = (value >> 3) & 0b1   # FIXED: Changed from >> 2 to >> 3
         rrl_val = (value >> 1) & 0b1
         fx = value & 0b1
 
