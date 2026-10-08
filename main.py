@@ -669,6 +669,16 @@ def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
 ######################
 ######################  CAT021
 
+# 6-bit subset of IA-5 (ICAO Annex 10 Vol. IV Table 3-8, reproduced in Doc 9871 Table C-4),
+# indexed by the 6-bit code: 1-26 = A-Z, 32 = SPACE, 48-57 = 0-9.
+# Codes not defined in the table are shown as "?".
+IA5_6BIT_CHARACTERS = (
+    "?ABCDEFGHIJKLMNO"
+    "PQRSTUVWXYZ?????"
+    " ???????????????"
+    "0123456789??????"
+)
+
 def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItem:
     return CAT021_ITEM_DECODERS[item_type](data)
 
@@ -678,7 +688,59 @@ def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac),DataItemSubfield(pos=1, name="SIC", content=sic)])
 
 def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    """
+        Type and characteristics of the data as transmitted by a system.
+    """
+
+    idx = 0
+    octet = data[idx]
+    idx += 1
+
+    subfields = [
+        DataItemSubfield(pos=0, name="atp", content=(octet >> 5) & 0b111),
+        DataItemSubfield(pos=1, name="arc", content=(octet >> 3) & 0b11),
+        DataItemSubfield(pos=2, name="rc", content=(octet >> 2) & 0b1),
+        DataItemSubfield(pos=3, name="rab", content=(octet >> 1) & 0b1),
+    ]
+    fx = octet & 0b1
+    pos = len(subfields)
+
+    extent_index = 1
+    while fx == 1:
+        octet = data[idx]
+        idx += 1
+
+        if extent_index == 1:
+            extent_subfields = (
+                ("dcr", (octet >> 7) & 0b1),
+                ("gbs", (octet >> 6) & 0b1),
+                ("sim", (octet >> 5) & 0b1),
+                ("tst", (octet >> 4) & 0b1),
+                ("saa", (octet >> 3) & 0b1),
+                ("cl", (octet >> 1) & 0b11),
+            )
+        elif extent_index == 2:
+            # Error Conditions (bits 8/7 spare)
+            extent_subfields = (
+                ("ipc", (octet >> 5) & 0b1),
+                ("nogo", (octet >> 4) & 0b1),
+                ("cpr", (octet >> 3) & 0b1),
+                ("ldpj", (octet >> 2) & 0b1),
+                ("rcf", (octet >> 1) & 0b1),
+            )
+        else:
+            # preserve unknown further extents as raw octet values
+            extent_subfields = (("raw_octet", octet),)
+
+        subfields.extend(
+            DataItemSubfield(pos=pos + index, name=name, content=value)
+            for index, (name, value) in enumerate(extent_subfields)
+        )
+        pos += len(extent_subfields)
+        fx = octet & 0b1
+        extent_index += 1
+
+    return DataItem(item_type, subfields)
 
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big")
@@ -705,7 +767,12 @@ def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="Time of Message Reception", content=time_of_message_reception)])
 
 def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    """
+        Target address (emitter identifier) assigned uniquely to each target.
+    """
+    # 24-bit address, A23 to A0. Shown in hexadecimal, as ICAO addresses are usually written.
+    target_address = int.from_bytes(data[0:3], "big")
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="target_address", content=f"{target_address:06X}")])
 
 def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     latitude_raw = int.from_bytes(data[0:4], byteorder="big", signed=True)
@@ -725,7 +792,15 @@ def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="Flight Level", content=flight_level)])
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    """
+        Target (aircraft or vehicle) identification in 8 characters, as reported by the target.
+    """
+    # 8 characters of 6 bits each (bits 48-1), first character in the most significant bits
+    value = int.from_bytes(data[0:6], "big")
+    characters = "".join(IA5_6BIT_CHARACTERS[(value >> shift) & 0b111111] for shift in range(42, -1, -6))
+    # Unused character spaces at the end are filled with SPACE codes
+    target_identification = characters.rstrip(" ")
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="target_identification", content=target_identification)])
 
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     subfields = []
@@ -1155,8 +1230,59 @@ def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
     flight_level = fl / 4
     return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="Flight Level", content=flight_level)])
 
+def twos_complement(value: int, bits: int) -> int:
+    # Negative values are coded in two's complement form
+    if value >= 1 << (bits - 1):
+        value -= 1 << bits
+    return value
+
 def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    """
+        Additional information on the quality of the target report.
+    """
+
+    idx = 0
+    primary = data[idx]
+    idx += 1
+
+    # Primary subfield may extend into next octets (FX); no subfields are defined there
+    octet = primary
+    while octet & 0b1:
+        octet = data[idx]
+        idx += 1
+
+    subfields = []
+
+    # Subfield #1: SSR plot runlength, LSB = 360/2^13 dg
+    if (primary >> 7) & 0b1:
+        subfields.append(("srl", data[idx] * 360 / 2**13))
+        idx += 1
+    # Subfield #2: Number of received replies for (M)SSR, LSB = 1
+    if (primary >> 6) & 0b1:
+        subfields.append(("srr", data[idx]))
+        idx += 1
+    # Subfield #3: Amplitude of (M)SSR reply, LSB = 1 dBm (two's complement)
+    if (primary >> 5) & 0b1:
+        subfields.append(("sam", twos_complement(data[idx], 8)))
+        idx += 1
+    # Subfield #4: Primary plot runlength, LSB = 360/2^13 dg
+    if (primary >> 4) & 0b1:
+        subfields.append(("prl", data[idx] * 360 / 2**13))
+        idx += 1
+    # Subfield #5: Amplitude of primary plot, LSB = 1 dBm (two's complement)
+    if (primary >> 3) & 0b1:
+        subfields.append(("pam", twos_complement(data[idx], 8)))
+        idx += 1
+    # Subfield #6: Difference in range between PSR and SSR plot, LSB = 1/256 NM (two's complement)
+    if (primary >> 2) & 0b1:
+        subfields.append(("rpd", twos_complement(data[idx], 8) / 256))
+        idx += 1
+    # Subfield #7: Difference in azimuth between PSR and SSR plot, LSB = 360/2^14 dg (two's complement)
+    if (primary >> 1) & 0b1:
+        subfields.append(("apd", twos_complement(data[idx], 8) * 360 / 2**14))
+        idx += 1
+
+    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, (name, value) in enumerate(subfields)])
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     aircraft_address = int.from_bytes(data[0:3],byteorder="big")
@@ -1382,7 +1508,50 @@ def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="Calculated Groundspeed", content=groundspeed_nms),DataItemSubfield(pos=1, name="Calculated Heading", content=heading_deg)])
 
 def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    """
+        Status of monoradar track (PSR and/or SSR updated).
+    """
+
+    idx = 0
+    octet = data[idx]
+    idx += 1
+
+    subfields = [
+        DataItemSubfield(pos=0, name="cnf", content=(octet >> 7) & 0b1),
+        DataItemSubfield(pos=1, name="rad", content=(octet >> 5) & 0b11),
+        DataItemSubfield(pos=2, name="dou", content=(octet >> 4) & 0b1),
+        DataItemSubfield(pos=3, name="mah", content=(octet >> 3) & 0b1),
+        DataItemSubfield(pos=4, name="cdm", content=(octet >> 1) & 0b11),
+    ]
+    fx = octet & 0b1
+    pos = len(subfields)
+
+    extent_index = 1
+    while fx == 1:
+        octet = data[idx]
+        idx += 1
+
+        if extent_index == 1:
+            # bits 4/2 spare
+            extent_subfields = (
+                ("tre", (octet >> 7) & 0b1),
+                ("gho", (octet >> 6) & 0b1),
+                ("sup", (octet >> 5) & 0b1),
+                ("tcc", (octet >> 4) & 0b1),
+            )
+        else:
+            # preserve unknown further extents as raw octet values
+            extent_subfields = (("raw_octet", octet),)
+
+        subfields.extend(
+            DataItemSubfield(pos=pos + index, name=name, content=value)
+            for index, (name, value) in enumerate(extent_subfields)
+        )
+        pos += len(extent_subfields)
+        fx = octet & 0b1
+        extent_index += 1
+
+    return DataItem(item_type, subfields)
 
 def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], byteorder="big")
