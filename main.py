@@ -713,7 +713,38 @@ def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    latitude_raw = int.from_bytes(
+        data[0:4],
+        byteorder="big",
+        signed=True
+    )
+
+    longitude_raw = int.from_bytes(
+        data[4:8],
+        byteorder="big",
+        signed=True
+    )
+
+    lsb = 180.0 / (2 ** 30)
+
+    latitude = latitude_raw * lsb
+    longitude = longitude_raw * lsb
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Latitude",
+                content=latitude
+            ),
+            DataItemSubfield(
+                pos=4,
+                name="Longitude",
+                content=longitude
+            )
+        ]
+    )
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
@@ -724,7 +755,458 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    subfields = []
+
+    # First octet: total length of the REF
+    length = data[0]
+
+    # Second octet: Items Indicator
+    items_indicator = data[1]
+
+    offset = 2
+
+    # Bit 8 - BPS: Barometric Pressure Setting
+    if items_indicator & 0b10000000:
+        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
+
+        bps = (value & 0x0FFF) * 0.1
+
+        subfields.append(
+            DataItemSubfield(
+                pos=offset,
+                name="BPS",
+                content=bps
+            )
+        )
+
+        offset += 2
+
+    # Bit 7 - SelH: Selected Heading
+    if items_indicator & 0b01000000:
+        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
+
+        hrd = (value >> 11) & 0b1
+        stat = (value >> 10) & 0b1
+        selected_heading = (value & 0x03FF) * 0.703125
+
+        subfields.append(
+            DataItemSubfield(
+                pos=offset,
+                name="SelH",
+                content={
+                    "HRD": hrd,
+                    "Stat": stat,
+                    "Selected Heading": selected_heading
+                }
+            )
+        )
+
+        offset += 2
+
+    # Bit 6 - NAV: Navigation Mode
+    if items_indicator & 0b00100000:
+        value = data[offset]
+
+        ap = (value >> 7) & 0b1
+        vn = (value >> 6) & 0b1
+        ah = (value >> 5) & 0b1
+        am = (value >> 4) & 0b1
+        mfm_ep = (value >> 3) & 0b1
+        mfm_val = (value >> 2) & 0b1
+
+        subfields.append(
+            DataItemSubfield(
+                pos=offset,
+                name="NAV",
+                content={
+                    "AP": ap,
+                    "VN": vn,
+                    "AH": ah,
+                    "AM": am,
+                    "MFM_EP": mfm_ep,
+                    "MFM_VAL": mfm_val
+                }
+            )
+        )
+
+        offset += 1
+
+    # Bit 5 - GAO: GPS Antenna Offset
+    if items_indicator & 0b00010000:
+        value = data[offset]
+
+        lateral_direction = (value >> 7) & 0b1
+        lateral_magnitude = (value >> 5) & 0b11
+        longitudinal = value & 0b00011111
+
+        subfields.append(
+            DataItemSubfield(
+                pos=offset,
+                name="GAO",
+                content={
+                    "Lateral Direction": lateral_direction,
+                    "Lateral": lateral_magnitude * 2,
+                    "Longitudinal": longitudinal * 2
+                }
+            )
+        )
+
+        offset += 1
+
+    # Bit 4 - SGV: Surface Ground Vector
+    if items_indicator & 0b00001000:
+        sgv_pos = offset
+
+        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
+
+        stp = (value >> 15) & 0b1
+        hts = (value >> 14) & 0b1
+        htt = (value >> 13) & 0b1
+        hrd = (value >> 12) & 0b1
+        gss = ((value >> 1) & 0x07FF) * 0.125
+        fx = value & 0b1
+
+        sgv_content = {
+            "STP": stp,
+            "HTS": hts,
+            "HTT": htt,
+            "HRD": hrd,
+            "GSS": gss,
+            "FX": fx
+        }
+
+        offset += 2
+
+        # First extension of SGV
+        if fx == 1:
+            extension = data[offset]
+
+            hgt = ((extension >> 1) & 0x7F) * 2.8125
+            extension_fx = extension & 0b1
+
+            sgv_content["HGT"] = hgt
+            sgv_content["Extension FX"] = extension_fx
+
+            offset += 1
+
+        subfields.append(
+            DataItemSubfield(
+                pos=sgv_pos,
+                name="SGV",
+                content=sgv_content
+            )
+        )
+
+    # Bit 3 - STA: Aircraft Status
+    if items_indicator & 0b00000100:
+        sta_pos = offset
+
+        value = data[offset]
+
+        es = (value >> 7) & 0b1
+        uat = (value >> 6) & 0b1
+        rce_ep = (value >> 5) & 0b1
+        rce_val = (value >> 3) & 0b11
+        rrl_ep = (value >> 2) & 0b1
+        rrl_val = (value >> 1) & 0b1
+        fx = value & 0b1
+
+        sta_content = {
+            "ES": es,
+            "UAT": uat,
+            "RCE_EP": rce_ep,
+            "RCE_VAL": rce_val,
+            "RRL_EP": rrl_ep,
+            "RRL_VAL": rrl_val,
+            "FX": fx
+        }
+
+        offset += 1
+
+        # First extension of STA
+        if fx == 1:
+            extension = data[offset]
+
+            ps3_ep = (extension >> 7) & 0b1
+            ps3_val = (extension >> 4) & 0b111
+            tpw_ep = (extension >> 3) & 0b1
+            tpw_val = (extension >> 1) & 0b11
+            extension_fx = extension & 0b1
+
+            sta_content["PS3_EP"] = ps3_ep
+            sta_content["PS3_VAL"] = ps3_val
+            sta_content["TPW_EP"] = tpw_ep
+            sta_content["TPW_VAL"] = tpw_val
+            sta_content["Extension 1 FX"] = extension_fx
+
+            offset += 1
+
+            # Second extension of STA
+            if extension_fx == 1:
+                extension_2 = data[offset]
+
+                tsi_ep = (extension_2 >> 7) & 0b1
+                tsi_val = (extension_2 >> 5) & 0b11
+                muo_ep = (extension_2 >> 4) & 0b1
+                muo_val = (extension_2 >> 3) & 0b1
+                rwc_ep = (extension_2 >> 2) & 0b1
+                rwc_val = (extension_2 >> 1) & 0b1
+                extension_2_fx = extension_2 & 0b1
+
+                sta_content["TSI_EP"] = tsi_ep
+                sta_content["TSI_VAL"] = tsi_val
+                sta_content["MUO_EP"] = muo_ep
+                sta_content["MUO_VAL"] = muo_val
+                sta_content["RWC_EP"] = rwc_ep
+                sta_content["RWC_VAL"] = rwc_val
+                sta_content["Extension 2 FX"] = extension_2_fx
+
+                offset += 1
+
+                # Third extension of STA
+                if extension_2_fx == 1:
+                    extension_3 = data[offset]
+
+                    daa_ep = (extension_3 >> 7) & 0b1
+                    daa_val = (extension_3 >> 5) & 0b11
+                    df17ca_ep = (extension_3 >> 4) & 0b1
+                    df17ca_val = (extension_3 >> 1) & 0b111
+                    extension_3_fx = extension_3 & 0b1
+
+                    sta_content["DAA_EP"] = daa_ep
+                    sta_content["DAA_VAL"] = daa_val
+                    sta_content["DF17CA_EP"] = df17ca_ep
+                    sta_content["DF17CA_VAL"] = df17ca_val
+                    sta_content["Extension 3 FX"] = extension_3_fx
+
+                    offset += 1
+
+                    # Fourth extension of STA
+                    if extension_3_fx == 1:
+                        extension_4 = data[offset]
+
+                        svh_ep = (extension_4 >> 7) & 0b1
+                        svh_val = (extension_4 >> 5) & 0b11
+                        catc_ep = (extension_4 >> 4) & 0b1
+                        catc_val = (extension_4 >> 1) & 0b111
+                        extension_4_fx = extension_4 & 0b1
+
+                        sta_content["SVH_EP"] = svh_ep
+                        sta_content["SVH_VAL"] = svh_val
+                        sta_content["CATC_EP"] = catc_ep
+                        sta_content["CATC_VAL"] = catc_val
+                        sta_content["Extension 4 FX"] = extension_4_fx
+
+                        offset += 1
+
+                        # Fifth extension of STA
+                        if extension_4_fx == 1:
+                            extension_5 = data[offset]
+
+                            tao_ep = (extension_5 >> 7) & 0b1
+                            tao_val = (extension_5 >> 2) & 0b11111
+                            extension_5_fx = extension_5 & 0b1
+
+                            sta_content["TAO_EP"] = tao_ep
+                            sta_content["TAO_VAL"] = tao_val
+                            sta_content["Extension 5 FX"] = extension_5_fx
+
+                            offset += 1
+
+        subfields.append(
+            DataItemSubfield(
+                pos=sta_pos,
+                name="STA",
+                content=sta_content
+            )
+        )
+
+    # Bit 2 - TNH: True North Heading
+    if items_indicator & 0b00000010:
+        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
+
+        true_north_heading = value * (360.0 / (2 ** 16))
+
+        subfields.append(
+            DataItemSubfield(
+                pos=offset,
+                name="TNH",
+                content=true_north_heading
+            )
+        )
+
+        offset += 2
+
+    # Bit 1 - MES: Military Extended Squitter
+    if items_indicator & 0b00000001:
+        mes_pos = offset
+
+        # Primary Subfield
+        primary = data[offset]
+
+        sum_present = (primary >> 7) & 0b1
+        pno_present = (primary >> 6) & 0b1
+        em1_present = (primary >> 5) & 0b1
+        xp_present = (primary >> 4) & 0b1
+        fom_present = (primary >> 3) & 0b1
+        m2_present = (primary >> 2) & 0b1
+        fx = primary & 0b1
+
+        mes_content = {
+            "SUM": sum_present,
+            "PNO": pno_present,
+            "EM1": em1_present,
+            "XP": xp_present,
+            "FOM": fom_present,
+            "M2": m2_present,
+            "FX": fx
+        }
+
+        offset += 1
+
+        # Subfield #1 - Mode 5 Summary
+        if sum_present == 1:
+            value = data[offset]
+
+            m5 = (value >> 7) & 0b1
+            id_flag = (value >> 6) & 0b1
+            da = (value >> 5) & 0b1
+            m1 = (value >> 4) & 0b1
+            m2 = (value >> 3) & 0b1
+            m3 = (value >> 2) & 0b1
+            mc = (value >> 1) & 0b1
+            po = value & 0b1
+
+            mes_content["SUM_Content"] = {
+                "M5": m5,
+                "ID": id_flag,
+                "DA": da,
+                "M1": m1,
+                "M2": m2,
+                "M3": m3,
+                "MC": mc,
+                "PO": po
+            }
+
+            offset += 1
+
+        # Subfield #2 - Mode 5 PIN / National Origin
+        if pno_present == 1:
+            value = int.from_bytes(
+                data[offset:offset + 4],
+                byteorder="big"
+            )
+
+            pin = (value >> 16) & 0x3FFF
+            national_origin = value & 0x07FF
+
+            mes_content["PNO_Content"] = {
+                "PIN": pin,
+                "National Origin": national_origin
+            }
+
+            offset += 4
+
+        # Subfield #3 - Extended Mode 1 Code
+        if em1_present == 1:
+            value = int.from_bytes(
+                data[offset:offset + 2],
+                byteorder="big"
+            )
+
+            v = (value >> 15) & 0b1
+            l = (value >> 13) & 0b1
+
+            mode_1 = value & 0x0FFF
+
+            a = (mode_1 >> 9) & 0b111
+            b = (mode_1 >> 6) & 0b111
+            c = (mode_1 >> 3) & 0b111
+            d = mode_1 & 0b111
+
+            code = f"{a}{b}{c}{d}"
+
+            mes_content["EM1_Content"] = {
+                "V": v,
+                "L": l,
+                "Code": code
+            }
+
+            offset += 2
+
+        # Subfield #4 - X Pulse Presence
+        if xp_present == 1:
+            value = data[offset]
+
+            xp = (value >> 5) & 0b1
+            x5 = (value >> 4) & 0b1
+            xc = (value >> 3) & 0b1
+            x3 = (value >> 2) & 0b1
+            x2 = (value >> 1) & 0b1
+            x1 = value & 0b1
+
+            mes_content["XP_Content"] = {
+                "XP": xp,
+                "X5": x5,
+                "XC": xc,
+                "X3": x3,
+                "X2": x2,
+                "X1": x1
+            }
+
+            offset += 1
+
+        # Subfield #5 - Figure of Merit
+        if fom_present == 1:
+            value = data[offset]
+
+            fom = value & 0b00011111
+
+            mes_content["FOM_Content"] = {
+                "FOM": fom
+            }
+
+            offset += 1
+
+        # Subfield #6 - Mode 2 Code
+        if m2_present == 1:
+            value = int.from_bytes(
+                data[offset:offset + 2],
+                byteorder="big"
+            )
+
+            v = (value >> 15) & 0b1
+            l = (value >> 13) & 0b1
+
+            mode_2 = value & 0x0FFF
+
+            a = (mode_2 >> 9) & 0b111
+            b = (mode_2 >> 6) & 0b111
+            c = (mode_2 >> 3) & 0b111
+            d = mode_2 & 0b111
+
+            code = f"{a}{b}{c}{d}"
+
+            mes_content["M2_Content"] = {
+                "V": v,
+                "L": l,
+                "Code": code
+            }
+
+            offset += 2
+
+        subfields.append(
+            DataItemSubfield(
+                pos=mes_pos,
+                name="MES",
+                content=mes_content
+            )
+        )
+
+    return DataItem(
+        item_type,
+        subfields
+    )
 
 ######################  CAT048
 ######################  CAT048
@@ -830,7 +1312,21 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    aircraft_address = int.from_bytes(
+        data[0:3],
+        byteorder="big"
+    )
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Aircraft Address",
+                content=aircraft_address
+            )
+        ]
+    )
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
     # 6-bit character encoding table for aircraft identification
@@ -1032,7 +1528,23 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, subfields)
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(
+        data[0:2],
+        byteorder="big"
+    )
+
+    track_number = value & 0x0FFF
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="Track Number",
+                content=track_number
+            )
+        ]
+    )
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
@@ -1050,7 +1562,65 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(
+        data[0:2],
+        byteorder="big"
+    )
+
+    com = (value >> 13) & 0b111
+    stat = (value >> 10) & 0b111
+    si = (value >> 9) & 0b1
+    mssc = (value >> 7) & 0b1
+    arc = (value >> 6) & 0b1
+    aic = (value >> 5) & 0b1
+    b1a = (value >> 4) & 0b1
+    b1b = value & 0b1111
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="COM",
+                content=com
+            ),
+            DataItemSubfield(
+                pos=0,
+                name="STAT",
+                content=stat
+            ),
+            DataItemSubfield(
+                pos=0,
+                name="SI",
+                content=si
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="MSSC",
+                content=mssc
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="ARC",
+                content=arc
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="AIC",
+                content=aic
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="B1A",
+                content=b1a
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="B1B",
+                content=b1b
+            )
+        ]
+    )
 
 ######################  Item decoder lookup
 
