@@ -859,6 +859,144 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
 
     return DataItem(item_type, [DataItemSubfield(pos=0, name="Aircraft Identification", content=aircraft_id)])
 
+def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    mcp_fcu_alt_raw = (bds_data >> 43) & 0x1FFF  # Bits 1-13
+    mcp_fcu_alt_status = (bds_data >> 42) & 0x1  # Bit 14
+    fms_alt_raw = (bds_data >> 30) & 0x1FFF  # Bits 15-26
+    fms_alt_status = (bds_data >> 29) & 0x1  # Bit 27
+    baro_pressure_raw = (bds_data >> 16) & 0x0FFF  # Bits 28-39
+
+    mode_status = (bds_data >> 8) & 0x1  # Bit 48
+    vnav_mode = (bds_data >> 7) & 0x1  # Bit 49
+    alt_hold_mode = (bds_data >> 6) & 0x1  # Bit 50
+    approach_mode = (bds_data >> 5) & 0x1  # Bit 51
+
+    target_alt_source_status = (bds_data >> 2) & 0x1  # Bit 54
+    target_alt_source = bds_data & 0x3  # Bits 55-56
+
+    mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
+    fms_alt_ft = fms_alt_raw * 16
+    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
+
+    target_alt_source_map = {0: "Unknown", 1: "Aircraft altitude", 2: "FCU/MCP selected", 3: "FMS selected"}
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="MCP/FCU Selected Altitude (ft)", content=mcp_fcu_alt_ft),
+        DataItemSubfield(pos=len(subfields), name="MCP/FCU Alt Status", content=mcp_fcu_alt_status),
+        DataItemSubfield(pos=len(subfields), name="FMS Selected Altitude (ft)", content=fms_alt_ft),
+        DataItemSubfield(pos=len(subfields), name="FMS Alt Status", content=fms_alt_status),
+        DataItemSubfield(pos=len(subfields), name="Barometric Pressure (mb)", content=baro_pressure_mb),
+        DataItemSubfield(pos=len(subfields), name="Mode Info Status", content=mode_status),
+        DataItemSubfield(pos=len(subfields), name="VNAV Mode", content=vnav_mode),
+        DataItemSubfield(pos=len(subfields), name="ALT HOLD Mode", content=alt_hold_mode),
+        DataItemSubfield(pos=len(subfields), name="APPROACH Mode", content=approach_mode),
+        DataItemSubfield(pos=len(subfields), name="Target Alt Source Status", content=target_alt_source_status),
+        DataItemSubfield(pos=len(subfields), name="Target Alt Source", content=target_alt_source_map[target_alt_source]),
+    ])
+    return subfields
+
+def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    roll_angle_sign = (bds_data >> 55) & 0x1  # Bit 1
+    roll_angle_raw = (bds_data >> 48) & 0x7F  # Bits 2-8
+    roll_angle_status = (bds_data >> 47) & 0x1  # Bit 9
+
+    track_angle_sign = (bds_data >> 46) & 0x1  # Bit 10
+    track_angle_raw = (bds_data >> 39) & 0x7F  # Bits 11-17
+    track_angle_status = (bds_data >> 38) & 0x1  # Bit 18
+
+    ground_speed_raw = (bds_data >> 25) & 0x1FFF  # Bits 19-31
+    ground_speed_status = (bds_data >> 24) & 0x1  # Bit 32
+
+    track_rate_sign = (bds_data >> 23) & 0x1  # Bit 33
+    track_rate_raw = (bds_data >> 16) & 0x7F  # Bits 34-40
+    track_rate_status = (bds_data >> 15) & 0x1  # Bit 41
+
+    true_airspeed_raw = (bds_data >> 2) & 0x1FFF  # Bits 42-54
+    true_airspeed_status = bds_data & 0x1  # Bit 55
+
+    roll_angle_deg = roll_angle_raw * (45 / 256)
+    if roll_angle_sign:
+        roll_angle_deg = -roll_angle_deg
+
+    track_angle_deg = track_angle_raw * (90 / 512)
+    if track_angle_sign:
+        track_angle_deg = -track_angle_deg
+
+    ground_speed_kt = ground_speed_raw * 2
+
+    track_rate_degs = track_rate_raw * (8 / 256)
+    if track_rate_sign:
+        track_rate_degs = -track_rate_degs
+
+    true_airspeed_kt = true_airspeed_raw * 2
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="Roll Angle (deg)", content=roll_angle_deg),
+        DataItemSubfield(pos=len(subfields), name="Roll Angle Status", content=roll_angle_status),
+        DataItemSubfield(pos=len(subfields), name="True Track Angle (deg)", content=track_angle_deg),
+        DataItemSubfield(pos=len(subfields), name="Track Angle Status", content=track_angle_status),
+        DataItemSubfield(pos=len(subfields), name="Ground Speed (kt)", content=ground_speed_kt),
+        DataItemSubfield(pos=len(subfields), name="Ground Speed Status", content=ground_speed_status),
+        DataItemSubfield(pos=len(subfields), name="Track Angle Rate (deg/s)", content=track_rate_degs),
+        DataItemSubfield(pos=len(subfields), name="Track Rate Status", content=track_rate_status),
+        DataItemSubfield(pos=len(subfields), name="True Airspeed (kt)", content=true_airspeed_kt),
+        DataItemSubfield(pos=len(subfields), name="True Airspeed Status", content=true_airspeed_status),
+    ])
+    return subfields
+
+def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    heading_sign = (bds_data >> 55) & 0x1  # Bit 1
+    heading_raw = (bds_data >> 44) & 0x7FF  # Bits 2-12
+    heading_status = (bds_data >> 43) & 0x1  # Bit 13
+
+    ias_raw = (bds_data >> 33) & 0x3FF  # Bits 14-23
+    ias_status = (bds_data >> 32) & 0x1  # Bit 24
+
+    mach_raw = (bds_data >> 22) & 0x3FF  # Bits 25-34
+    mach_status = (bds_data >> 21) & 0x1  # Bit 35
+
+    baro_alt_rate_sign = (bds_data >> 20) & 0x1  # Bit 36
+    baro_alt_rate_raw = (bds_data >> 10) & 0x3FF  # Bits 37-46
+    baro_alt_rate_status = (bds_data >> 9) & 0x1  # Bit 47
+
+    inertial_vert_vel_sign = (bds_data >> 8) & 0x1  # Bit 48
+    inertial_vert_vel_raw = bds_data & 0xFF  # Bits 49-56
+
+    heading_deg = heading_raw * (90 / 512)
+    if heading_sign:
+        heading_deg = -heading_deg
+
+    ias_kt = ias_raw
+
+    mach_val = mach_raw * (2.048 / 512)
+
+    baro_alt_rate_ftmin = baro_alt_rate_raw * 32
+    if baro_alt_rate_sign:
+        baro_alt_rate_ftmin = -baro_alt_rate_ftmin
+
+    inertial_vert_vel_ftmin = inertial_vert_vel_raw * 32
+    if inertial_vert_vel_sign:
+        inertial_vert_vel_ftmin = -inertial_vert_vel_ftmin
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="Magnetic Heading (deg)", content=heading_deg),
+        DataItemSubfield(pos=len(subfields), name="Heading Status", content=heading_status),
+        DataItemSubfield(pos=len(subfields), name="Indicated Airspeed (kt)", content=ias_kt),
+        DataItemSubfield(pos=len(subfields), name="IAS Status", content=ias_status),
+        DataItemSubfield(pos=len(subfields), name="Mach", content=mach_val),
+        DataItemSubfield(pos=len(subfields), name="Mach Status", content=mach_status),
+        DataItemSubfield(pos=len(subfields), name="Barometric Altitude Rate (ft/min)", content=baro_alt_rate_ftmin),
+        DataItemSubfield(pos=len(subfields), name="Baro Alt Rate Status", content=baro_alt_rate_status),
+        DataItemSubfield(pos=len(subfields), name="Inertial Vertical Velocity (ft/min)", content=inertial_vert_vel_ftmin),
+    ])
+    return subfields
+
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     if not data:
         return DataItem(item_type, [DataItemSubfield(pos=0, name="REP", content=0)])
@@ -867,22 +1005,27 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     subfields = [DataItemSubfield(pos=0, name="REP", content=rep)]
 
     offset = 1
-    decoded_count = 0
 
-    for _ in range(rep):
-
+    for i in range(rep):
         bds_data_raw = data[offset:offset + 7]
         bds_code = data[offset + 7]
 
         bds1 = (bds_code >> 4) & 0x0F
         bds2 = bds_code & 0x0F
 
-        # Only decode BDS registers 4/0, 5/0 and 6/0
         if bds1 in (4, 5, 6) and bds2 == 0:
             bds_data = int.from_bytes(bds_data_raw, byteorder="big")
 
-            subfields.append(DataItemSubfield(pos=len(subfields),name=f"BDS{bds1}/{bds2}",content=bds_data))
-            decoded_count += 1
+            if bds1 == 4:
+                bds_subfields = decode_bds_40(bds_data)
+            elif bds1 == 5:
+                bds_subfields = decode_bds_50(bds_data)
+            else:  # bds1 == 6
+                bds_subfields = decode_bds_60(bds_data)
+
+            for subfield in bds_subfields:
+                subfield.pos = len(subfields)
+                subfields.append(subfield)
 
         offset += 8
 
