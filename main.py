@@ -189,7 +189,6 @@ ITEM_SPECS = {
     DataItemType.I021_131: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=8),
     DataItemType.I021_145: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_170: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=6),
-    # DataItemType.I021_REF: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
     DataItemType.I021_REF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
     # CAT021 no interessants
@@ -235,9 +234,7 @@ ITEM_SPECS = {
 
     DataItemType.I021_260: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=7),
     DataItemType.I021_400: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
-    # DataItemType.I021_295: DataItemTypeSpec(field_type=DataFieldType.EXTENDED),
     DataItemType.I021_295: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1,)*23),
-    # DataItemType.I021_SPF: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
     DataItemType.I021_SPF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
     # CAT048 interessants
@@ -274,9 +271,6 @@ ITEM_SPECS = {
     DataItemType.I048_050: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I048_065: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I048_060: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-
-    # DataItemType.SP_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
-    # DataItemType.RE_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1, 1, 1, 1, 1, 1)),
 
     DataItemType.SP_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
     DataItemType.RE_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
@@ -434,25 +428,16 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
     # Splits the file into contiguous chunks of roughly chunk_size bytes, always
     # cut at message boundaries. Sending a few big bytes objects to the workers is
     # much cheaper than pickling one bytes object per message.
-    if chunk_size < 1:
-        raise ValueError("chunk_size must be at least 1")
 
     data_len = len(data)
     chunk_start = 0
     offset = 0
 
     while offset < data_len:
-        if offset + 3 > data_len:
-            raise ValueError(f"Incomplete ASTERIX header at offset {offset}")
 
         length = (data[offset + 1] << 8) | data[offset + 2]
 
-        if length < 3:
-            raise ValueError(f"Invalid ASTERIX message length {length} at offset {offset}")
-
         offset += length
-        if offset > data_len:
-            raise ValueError(f"Incomplete ASTERIX message at offset {offset - length}")
 
         if offset - chunk_start >= chunk_size:
             yield data[chunk_start:offset]
@@ -555,7 +540,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
         decode_fn = None
         if item_type in INTERESTING_DATA_ITEMS:
             # Look up the function corresponding to `item_type` in the `item_decoders` dictionary; if it does not exist, use `decode_data_item_not_implemented`.
-            decode_fn = item_decoders.get(item_type, decode_data_item_not_implemented)
+            decode_fn = item_decoders.get(item_type, None)
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
 
@@ -595,17 +580,12 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
             fspec += fspec_bits[fspec_octet]
             if k < dispatch_len:
                 present += dispatch[k][fspec_octet]
-            elif fspec_octet & 0xFE:
-                raise ValueError(f"Unknown FRN in FSPEC octet {k + 1} for {category.name}")
             k += 1
             if not fspec_octet & 1:
                 break
 
         fields: list[DataField] = []
         for entry in present:
-            if entry is None:
-                raise ValueError(f"Undefined FRN in FSPEC {fspec} for {category.name}")
-
             _, field_type, fixed_length, end_fn, end_param, decode_fn = entry
             if fixed_length is not None:
                 item_end = offset + fixed_length
@@ -686,11 +666,6 @@ def compound_item_end(data: bytes, offset: int, octet_tables: tuple[tuple[int, .
 def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
     return offset + data[offset]
 
-
-def decode_data_item_not_implemented(data: bytes) -> DataItem:
-    raise NotImplementedError("Decoder for this data item is not implemented")
-
-
 ######################
 ######################  CAT021
 
@@ -698,30 +673,41 @@ def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItem:
     return CAT021_ITEM_DECODERS[item_type](data)
 
 def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    sac = data[0]  # System Area Code (SAC): 1 octet
+    sic = data[1]  # System Identification Code (SIC): 1 octet
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac),DataItemSubfield(pos=1, name="SIC", content=sic)])
 
 def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     pass
 
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
-    value = int.from_bytes(data[:2], byteorder="big")
+    value = int.from_bytes(data[0:2], "big")
 
-    mode_3a = value & 0x0FFF
+    # Extract bits according to the specification
+    v = (value >> 15) & 1  # Bit 16: Code validation (0=valid, 1=not validated)
+    g = (value >> 14) & 1  # Bit 15: Garbled code
+    l = (value >> 13) & 1  # Bit 14: Mode-3/A code extraction (0=derived, 1=not extracted)
+    # Bit 13: Spare (not used)
 
-    a = (mode_3a >> 9) & 0b111
-    b = (mode_3a >> 6) & 0b111
-    c = (mode_3a >> 3) & 0b111
-    d = mode_3a & 0b111
+    # Bits 12-1: Mode-3/A code (12 bits forming 4 octal digits)
+    mode3a_code = value & 0x0FFF  # Extract bits 12-1 (12 bits total)
 
-    code = f"{a}{b}{c}{d}"
+    # Convert to octal string representation (4 digits)
+    mode3a_octal = format(mode3a_code, '04o')
 
-    return DataItem(
-        item_type,
-        [DataItemSubfield(pos=0, name="Mode 3/A Code", content=code)]
-    )
+    return DataItem(item_type, [
+        DataItemSubfield(pos=0, name="V", content=v),
+        DataItemSubfield(pos=1, name="G", content=g),
+        DataItemSubfield(pos=2, name="L", content=l),
+        DataItemSubfield(pos=3, name="Mode3A", content=mode3a_octal)
+    ])
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    # Time of Message Reception for Position: 3 octets forming an unsigned integer
+    value = int.from_bytes(data[0:3], "big")
+    # LSB = 1/128 s -> convert to seconds since midnight (UTC)
+    time_of_message_reception = value / 128.0
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Time of Message Reception", content=time_of_message_reception)])
 
 def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -761,7 +747,9 @@ def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     )
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    value = int.from_bytes(data[0:2], "big", signed=True)
+    flight_level = value / 4.0
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Flight Level", content=flight_level)])
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -1238,7 +1226,7 @@ def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:3], "big")
     # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
     absolute_time_stamping = value / 128
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="absolute_time_stamping", content=[absolute_time_stamping])])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Absolute Time Stamping", content=[absolute_time_stamping])])
 
 def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -1250,11 +1238,11 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     idx += 1
 
     subfields = [
-        DataItemSubfield(pos=0, name="typ", content=(octet >> 5) & 0b111),
-        DataItemSubfield(pos=1, name="sim", content=(octet >> 4) & 0b1),
-        DataItemSubfield(pos=2, name="rdp", content=(octet >> 3) & 0b1),
-        DataItemSubfield(pos=3, name="spi", content=(octet >> 2) & 0b1),
-        DataItemSubfield(pos=4, name="rab", content=(octet >> 1) & 0b1),
+        DataItemSubfield(pos=0, name="TYP", content=(octet >> 5) & 0b111),
+        DataItemSubfield(pos=1, name="SIM", content=(octet >> 4) & 0b1),
+        DataItemSubfield(pos=2, name="RDP", content=(octet >> 3) & 0b1),
+        DataItemSubfield(pos=3, name="SPI", content=(octet >> 2) & 0b1),
+        DataItemSubfield(pos=4, name="RAB", content=(octet >> 1) & 0b1),
     ]
     fx = octet & 0b1
     pos = len(subfields)
@@ -1266,28 +1254,25 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
 
         if extent_index == 1:
             extent_subfields = (
-                ("tst", (octet >> 7) & 0b1),
-                ("err", (octet >> 6) & 0b1),
-                ("xpp", (octet >> 5) & 0b1),
-                ("me", (octet >> 4) & 0b1),
-                ("mi", (octet >> 3) & 0b1),
-                ("foe_fri", (octet >> 1) & 0b11),
+                ("TST", (octet >> 7) & 0b1),
+                ("ERR", (octet >> 6) & 0b1),
+                ("XPP", (octet >> 5) & 0b1),
+                ("ME", (octet >> 4) & 0b1),
+                ("MI", (octet >> 3) & 0b1),
+                ("FOE/FRI", (octet >> 1) & 0b11),
             )
         elif extent_index == 2:
             extent_subfields = (
-                ("adsb", (octet >> 6) & 0b11),
-                ("scn", (octet >> 4) & 0b11),
-                ("pai", (octet >> 2) & 0b11),
-                ("spare", (octet >> 1) & 0b1),
+                ("ADSB", (octet >> 6) & 0b11),
+                ("SCN", (octet >> 4) & 0b11),
+                ("PAI", (octet >> 2) & 0b11),
+                ("SPARE", (octet >> 1) & 0b1),
             )
         else:
             # preserve unknown further extents as raw octet values
             extent_subfields = (("raw_octet", octet),)
 
-        subfields.extend(
-            DataItemSubfield(pos=pos + index, name=name, content=value)
-            for index, (name, value) in enumerate(extent_subfields)
-        )
+        subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
         pos += len(extent_subfields)
         fx = octet & 0b1
         extent_index += 1
@@ -1302,7 +1287,7 @@ def decode_data_item_I048_040(item_type: DataItemType, data: bytes) -> DataItem:
     rho_nm = rho_raw / 256
     theta_deg = theta_raw * 360 / 65536
 
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="rho_nm", content=rho_nm), DataItemSubfield(pos=1, name="theta_deg", content=theta_deg)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="RHO", content=rho_nm), DataItemSubfield(pos=1, name="THETA", content=theta_deg)])
     
 def decode_data_item_I048_070(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -1321,7 +1306,7 @@ def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
         fl = fl - 0x4000
     # LSB = 1/4 FL
     flight_level = fl / 4
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="flight_level", content=flight_level)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="Flight Level", content=flight_level)])
 
 def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     pass
@@ -1344,10 +1329,203 @@ def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     )
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    # 6-bit character encoding table for aircraft identification
+    # Characters are encoded on 6 bits each (0-63)
+    charset = " ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_0123456789!\"#$%&'()*+,-./;<=>?"
+
+    # Read 6 octets as a 48-bit integer
+    value = int.from_bytes(data[0:6], byteorder="big")
+
+    # Extract 8 characters, each 6 bits
+    characters = []
+    for i in range(8):
+        # Extract 6-bit value from the right position
+        # Character 1 is bits 48-43, Character 2 is bits 42-37, etc.
+        shift = 42 - (i * 6)
+        char_code = (value >> shift) & 0x3F  # 0x3F = 0b111111 (6 bits)
+
+        # Map 6-bit code to ASCII character
+        if char_code < len(charset):
+            characters.append(charset[char_code])
+        else:
+            characters.append("?")  # Invalid character
+
+    # Join characters into aircraft identification string
+    aircraft_id = "".join(characters)
+
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Aircraft Identification", content=aircraft_id)])
+
+def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    mcp_fcu_alt_raw = (bds_data >> 43) & 0x1FFF  # Bits 1-13
+    mcp_fcu_alt_status = (bds_data >> 42) & 0x1  # Bit 14
+    fms_alt_raw = (bds_data >> 30) & 0x1FFF  # Bits 15-26
+    fms_alt_status = (bds_data >> 29) & 0x1  # Bit 27
+    baro_pressure_raw = (bds_data >> 16) & 0x0FFF  # Bits 28-39
+
+    mode_status = (bds_data >> 8) & 0x1  # Bit 48
+    vnav_mode = (bds_data >> 7) & 0x1  # Bit 49
+    alt_hold_mode = (bds_data >> 6) & 0x1  # Bit 50
+    approach_mode = (bds_data >> 5) & 0x1  # Bit 51
+
+    target_alt_source_status = (bds_data >> 2) & 0x1  # Bit 54
+    target_alt_source = bds_data & 0x3  # Bits 55-56
+
+    mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
+    fms_alt_ft = fms_alt_raw * 16
+    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
+
+    target_alt_source_map = {0: "Unknown", 1: "Aircraft altitude", 2: "FCU/MCP selected", 3: "FMS selected"}
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="MCP/FCU Selected Altitude (ft)", content=mcp_fcu_alt_ft),
+        DataItemSubfield(pos=len(subfields), name="MCP/FCU Alt Status", content=mcp_fcu_alt_status),
+        DataItemSubfield(pos=len(subfields), name="FMS Selected Altitude (ft)", content=fms_alt_ft),
+        DataItemSubfield(pos=len(subfields), name="FMS Alt Status", content=fms_alt_status),
+        DataItemSubfield(pos=len(subfields), name="Barometric Pressure (mb)", content=baro_pressure_mb),
+        DataItemSubfield(pos=len(subfields), name="Mode Info Status", content=mode_status),
+        DataItemSubfield(pos=len(subfields), name="VNAV Mode", content=vnav_mode),
+        DataItemSubfield(pos=len(subfields), name="ALT HOLD Mode", content=alt_hold_mode),
+        DataItemSubfield(pos=len(subfields), name="APPROACH Mode", content=approach_mode),
+        DataItemSubfield(pos=len(subfields), name="Target Alt Source Status", content=target_alt_source_status),
+        DataItemSubfield(pos=len(subfields), name="Target Alt Source", content=target_alt_source_map[target_alt_source]),
+    ])
+    return subfields
+
+def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    roll_angle_sign = (bds_data >> 55) & 0x1  # Bit 1
+    roll_angle_raw = (bds_data >> 48) & 0x7F  # Bits 2-8
+    roll_angle_status = (bds_data >> 47) & 0x1  # Bit 9
+
+    track_angle_sign = (bds_data >> 46) & 0x1  # Bit 10
+    track_angle_raw = (bds_data >> 39) & 0x7F  # Bits 11-17
+    track_angle_status = (bds_data >> 38) & 0x1  # Bit 18
+
+    ground_speed_raw = (bds_data >> 25) & 0x1FFF  # Bits 19-31
+    ground_speed_status = (bds_data >> 24) & 0x1  # Bit 32
+
+    track_rate_sign = (bds_data >> 23) & 0x1  # Bit 33
+    track_rate_raw = (bds_data >> 16) & 0x7F  # Bits 34-40
+    track_rate_status = (bds_data >> 15) & 0x1  # Bit 41
+
+    true_airspeed_raw = (bds_data >> 2) & 0x1FFF  # Bits 42-54
+    true_airspeed_status = bds_data & 0x1  # Bit 55
+
+    roll_angle_deg = roll_angle_raw * (45 / 256)
+    if roll_angle_sign:
+        roll_angle_deg = -roll_angle_deg
+
+    track_angle_deg = track_angle_raw * (90 / 512)
+    if track_angle_sign:
+        track_angle_deg = -track_angle_deg
+
+    ground_speed_kt = ground_speed_raw * 2
+
+    track_rate_degs = track_rate_raw * (8 / 256)
+    if track_rate_sign:
+        track_rate_degs = -track_rate_degs
+
+    true_airspeed_kt = true_airspeed_raw * 2
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="Roll Angle (deg)", content=roll_angle_deg),
+        DataItemSubfield(pos=len(subfields), name="Roll Angle Status", content=roll_angle_status),
+        DataItemSubfield(pos=len(subfields), name="True Track Angle (deg)", content=track_angle_deg),
+        DataItemSubfield(pos=len(subfields), name="Track Angle Status", content=track_angle_status),
+        DataItemSubfield(pos=len(subfields), name="Ground Speed (kt)", content=ground_speed_kt),
+        DataItemSubfield(pos=len(subfields), name="Ground Speed Status", content=ground_speed_status),
+        DataItemSubfield(pos=len(subfields), name="Track Angle Rate (deg/s)", content=track_rate_degs),
+        DataItemSubfield(pos=len(subfields), name="Track Rate Status", content=track_rate_status),
+        DataItemSubfield(pos=len(subfields), name="True Airspeed (kt)", content=true_airspeed_kt),
+        DataItemSubfield(pos=len(subfields), name="True Airspeed Status", content=true_airspeed_status),
+    ])
+    return subfields
+
+def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
+    subfields = []
+
+    heading_sign = (bds_data >> 55) & 0x1  # Bit 1
+    heading_raw = (bds_data >> 44) & 0x7FF  # Bits 2-12
+    heading_status = (bds_data >> 43) & 0x1  # Bit 13
+
+    ias_raw = (bds_data >> 33) & 0x3FF  # Bits 14-23
+    ias_status = (bds_data >> 32) & 0x1  # Bit 24
+
+    mach_raw = (bds_data >> 22) & 0x3FF  # Bits 25-34
+    mach_status = (bds_data >> 21) & 0x1  # Bit 35
+
+    baro_alt_rate_sign = (bds_data >> 20) & 0x1  # Bit 36
+    baro_alt_rate_raw = (bds_data >> 10) & 0x3FF  # Bits 37-46
+    baro_alt_rate_status = (bds_data >> 9) & 0x1  # Bit 47
+
+    inertial_vert_vel_sign = (bds_data >> 8) & 0x1  # Bit 48
+    inertial_vert_vel_raw = bds_data & 0xFF  # Bits 49-56
+
+    heading_deg = heading_raw * (90 / 512)
+    if heading_sign:
+        heading_deg = -heading_deg
+
+    ias_kt = ias_raw
+
+    mach_val = mach_raw * (2.048 / 512)
+
+    baro_alt_rate_ftmin = baro_alt_rate_raw * 32
+    if baro_alt_rate_sign:
+        baro_alt_rate_ftmin = -baro_alt_rate_ftmin
+
+    inertial_vert_vel_ftmin = inertial_vert_vel_raw * 32
+    if inertial_vert_vel_sign:
+        inertial_vert_vel_ftmin = -inertial_vert_vel_ftmin
+
+    subfields.extend([
+        DataItemSubfield(pos=len(subfields), name="Magnetic Heading (deg)", content=heading_deg),
+        DataItemSubfield(pos=len(subfields), name="Heading Status", content=heading_status),
+        DataItemSubfield(pos=len(subfields), name="Indicated Airspeed (kt)", content=ias_kt),
+        DataItemSubfield(pos=len(subfields), name="IAS Status", content=ias_status),
+        DataItemSubfield(pos=len(subfields), name="Mach", content=mach_val),
+        DataItemSubfield(pos=len(subfields), name="Mach Status", content=mach_status),
+        DataItemSubfield(pos=len(subfields), name="Barometric Altitude Rate (ft/min)", content=baro_alt_rate_ftmin),
+        DataItemSubfield(pos=len(subfields), name="Baro Alt Rate Status", content=baro_alt_rate_status),
+        DataItemSubfield(pos=len(subfields), name="Inertial Vertical Velocity (ft/min)", content=inertial_vert_vel_ftmin),
+    ])
+    return subfields
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    if not data:
+        return DataItem(item_type, [DataItemSubfield(pos=0, name="REP", content=0)])
+
+    rep = data[0]
+    subfields = [DataItemSubfield(pos=0, name="REP", content=rep)]
+
+    offset = 1
+
+    for i in range(rep):
+        bds_data_raw = data[offset:offset + 7]
+        bds_code = data[offset + 7]
+
+        bds1 = (bds_code >> 4) & 0x0F
+        bds2 = bds_code & 0x0F
+
+        if bds1 in (4, 5, 6) and bds2 == 0:
+            bds_data = int.from_bytes(bds_data_raw, byteorder="big")
+
+            if bds1 == 4:
+                bds_subfields = decode_bds_40(bds_data)
+            elif bds1 == 5:
+                bds_subfields = decode_bds_50(bds_data)
+            else:  # bds1 == 6
+                bds_subfields = decode_bds_60(bds_data)
+
+            for subfield in bds_subfields:
+                subfield.pos = len(subfields)
+                subfields.append(subfield)
+
+        offset += 8
+
+    return DataItem(item_type, subfields)
 
 def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(
@@ -1369,7 +1547,16 @@ def decode_data_item_I048_161(item_type: DataItemType, data: bytes) -> DataItem:
     )
 
 def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
-    pass
+    groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
+    heading_raw = int.from_bytes(data[2:4], byteorder="big")
+
+    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt
+    groundspeed_nms = groundspeed_raw / 16384.0
+
+    # Calculated Heading: LSB = 360°/2^16 ≈ 0.0055°
+    heading_deg = heading_raw * 360.0 / 65536.0
+
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="Calculated Groundspeed", content=groundspeed_nms),DataItemSubfield(pos=1, name="Calculated Heading", content=heading_deg)])
 
 def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     pass
