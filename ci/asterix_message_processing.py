@@ -1,6 +1,11 @@
-﻿from main import run_app, AsterixMessage
+﻿import sys
+from pathlib import Path
 
-"corregir, no executa"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from main import run_app, AsterixMessage
+
+
 def filter_asterix_messages_by_coordinates(messages: list[AsterixMessage]) -> list[AsterixMessage]:
     """Filtra mensajes con algún registro dentro del área indicada.
 
