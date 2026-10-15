@@ -397,7 +397,7 @@ def run_app():
     # binary_file_path = Path( r"inputs\asterix_radar.ast") # cat048
     # binary_file_path = Path( r"inputs\asterix_adsb.ast") # cat021
     binary_file_path = Path( r"inputs\asterix_combinado.ast") # cat048 + cat021
-    run_pipeline(binary_file_path)
+    return run_pipeline(binary_file_path)
 
 
 def run_pipeline(binary_file_path: Path) -> list[AsterixMessage]:
