@@ -8,13 +8,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from main import AsterixMessage, CategoryMessage, DataRecord
 from ci.asterix_message_processing import calculate_qnh_corrected_altitude
 
+@dataclass
 class TrackPoint:
     timestamp: float | None
     latitude: float
     longitude: float
     altitude: float | None = None
 
-
+@dataclass
 class Flight:
     track_id: str
     callsign: str | None = None
