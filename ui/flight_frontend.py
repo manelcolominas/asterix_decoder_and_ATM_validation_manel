@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFileDialog,
     QGraphicsEllipseItem,
     QGraphicsItem,
@@ -92,7 +93,7 @@ MAP_DATA_PATH = Path(__file__).resolve().parent / "data" / "ne_50m_admin_0_count
 
 
 @dataclass
-class _FlightItems:
+class FlightItems:
     trail: QGraphicsPathItem
     marker_group: QGraphicsItemGroup
     marker: QGraphicsEllipseItem
@@ -119,9 +120,9 @@ class FlightMap(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._flight_items: dict[str, _FlightItems] = {}
+        self._flight_items: dict[str, FlightItems] = {}
         self._selected_aircraft: str | None = None
-        self._load_basemap()
+        self.load_basemap()
         self.map_scene.setSceneRect(
             QRectF(
                 -WORLD_HALF_WIDTH,
@@ -142,7 +143,7 @@ class FlightMap(QGraphicsView):
         return QPointF(x, y)
 
     @staticmethod
-    def _polygons(geometry: dict[str, object]) -> list[list[list[list[float]]]]:
+    def polygons(geometry: dict[str, object]) -> list[list[list[list[float]]]]:
         geometry_type = geometry.get("type")
         coordinates = geometry.get("coordinates")
         if geometry_type == "Polygon" and isinstance(coordinates, list):
@@ -151,7 +152,7 @@ class FlightMap(QGraphicsView):
             return coordinates
         return []
 
-    def _load_basemap(self) -> None:
+    def load_basemap(self) -> None:
         data = json.loads(MAP_DATA_PATH.read_text(encoding="utf-8"))
         if data.get("type") != "FeatureCollection" or not isinstance(data.get("features"), list):
             raise ValueError(
@@ -166,7 +167,7 @@ class FlightMap(QGraphicsView):
 
             country_path = QPainterPath()
             country_path.setFillRule(Qt.FillRule.OddEvenFill)
-            for polygon in self._polygons(geometry):
+            for polygon in self.polygons(geometry):
                 for ring in polygon:
                     projected = [
                         self.project(coordinate[0], coordinate[1])
@@ -245,21 +246,12 @@ class FlightMap(QGraphicsView):
             return history[-1]
         return current
 
-    def _create_flight_items(
-        self,
-        flight: Flight,
-        history: list[TrackPoint],
-        color: QColor,
-        playback: bool,
-    ) -> _FlightItems:
+    def create_flight_items(self, flight: Flight, history: list[TrackPoint], color: QColor, playback: bool) -> FlightItems:
         path = QPainterPath()
         path.moveTo(self.project(history[0].longitude, history[0].latitude))
         for point in history[1:]:
             path.lineTo(self.project(point.longitude, point.latitude))
-        trail = self.map_scene.addPath(
-            path,
-            QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap),
-        )
+        trail = self.map_scene.addPath(path,QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         trail.setZValue(1)
 
         marker_group = QGraphicsItemGroup()
@@ -274,24 +266,11 @@ class FlightMap(QGraphicsView):
         label.setPos(9, -9)
         self.map_scene.addItem(marker_group)
 
-        items = _FlightItems(
-            trail=trail,
-            marker_group=marker_group,
-            marker=marker,
-            label=label,
-            history_signature=tuple((point.longitude, point.latitude) for point in history),
-            color=color,
-        )
-        self._update_flight_items(items, flight, history, playback)
+        items = FlightItems(trail=trail, marker_group=marker_group, marker=marker, label=label, history_signature=tuple((point.longitude, point.latitude) for point in history), color=color)
+        self.update_flight_items(items, flight, history, playback)
         return items
 
-    def _update_flight_items(
-        self,
-        items: _FlightItems,
-        flight: Flight,
-        history: list[TrackPoint],
-        playback: bool,
-    ) -> None:
+    def update_flight_items(self, items: FlightItems, flight: Flight, history: list[TrackPoint], playback: bool) -> None:
         current = history[-1] if playback else self._current_position(flight, history)
         items.marker_group.setPos(self.project(current.longitude, current.latitude))
         items.label.setText(flight_label(flight))
@@ -309,13 +288,7 @@ class FlightMap(QGraphicsView):
             )
         )
 
-    def set_flights(
-        self,
-        flights: list[tuple[Flight, list[TrackPoint]]],
-        visible_ids: set[str] | None = None,
-        fit: bool = False,
-        playback: bool = False,
-    ) -> None:
+    def set_flights(self,flights: list[tuple[Flight, list[TrackPoint]]], visible_ids: set[str] | None = None, fit: bool = False,playback: bool = False) -> None:
         flight_ids = {flight.track_id for flight, _ in flights}
         for removed_id in self._flight_items.keys() - flight_ids:
             items = self._flight_items.pop(removed_id)
@@ -336,7 +309,7 @@ class FlightMap(QGraphicsView):
                 if items is not None:
                     self.map_scene.removeItem(items.trail)
                     self.map_scene.removeItem(items.marker_group)
-                items = self._create_flight_items(
+                items = self.create_flight_items(
                     flight,
                     history,
                     color,
@@ -350,7 +323,7 @@ class FlightMap(QGraphicsView):
                     path.lineTo(self.project(point.longitude, point.latitude))
                 items.trail.setPath(path)
                 items.history_signature = signature
-            self._update_flight_items(items, flight, history, playback)
+            self.update_flight_items(items, flight, history, playback)
             visible = visible_ids is None or track_id in visible_ids
             items.trail.setVisible(visible)
             items.marker_group.setVisible(visible)
@@ -466,9 +439,20 @@ class FlightWindow(QMainWindow):
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
         self.flight_by_id: dict[str, tuple[Flight, list[TrackPoint]]] = {}
         self.playback_points: dict[str, list[tuple[int, TrackPoint]]] = {}
-        self.earliest_flight_ids: set[str] = set()
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
+        self.simulation_duration_seconds = 14_400
+        self.playback_speed_options = (
+            ("1x", 1),
+            ("10x", 10),
+            ("20×", 20),
+            ("90×", 90),
+            ("180×", 180),
+            ("360×", 360),
+        )
+        self.frame_step_sizes = (1, 10, 30)
+        self.previous_frame_step_index = 0
+        self.next_frame_step_index = 0
         self.total_flights = 0
         self.playback_timer = QTimer(self)
         self.playback_timer.setInterval(250)
@@ -500,8 +484,8 @@ class FlightWindow(QMainWindow):
         sidebar_layout.addWidget(self.position_count)
         sidebar_layout.addWidget(
             QLabel(
-                "Es mostren els 10 vols més recents i el vol que inicia "
-                "la simulació."
+                "Per defecte es mostren tots els vols. Pots marcar o "
+                "desmarcar els que vulguis veure."
             )
         )
 
@@ -511,9 +495,9 @@ class FlightWindow(QMainWindow):
         self.flight_list.currentItemChanged.connect(self.select_map_flight)
         sidebar_layout.addWidget(self.flight_list, 1)
 
-        select_latest = QPushButton("Selecciona els vols inicials")
-        select_latest.clicked.connect(self.select_latest)
-        sidebar_layout.addWidget(select_latest)
+        select_all = QPushButton("Selecciona tots els vols")
+        select_all.clicked.connect(self.select_all_flights)
+        sidebar_layout.addWidget(select_all)
         clear_selection = QPushButton("Esborra la selecció")
         clear_selection.clicked.connect(self.clear_selection)
         sidebar_layout.addWidget(clear_selection)
@@ -542,15 +526,25 @@ class FlightWindow(QMainWindow):
         map_layout.addWidget(self.map_view, 1)
 
         playback_controls = QHBoxLayout()
-        self.previous_frame_button = QPushButton("Enrere")
+        self.previous_frame_button = QPushButton("<<")
         self.previous_frame_button.clicked.connect(self.step_backward)
         playback_controls.addWidget(self.previous_frame_button)
         self.play_button = QPushButton("Play")
         self.play_button.clicked.connect(self.toggle_playback)
         playback_controls.addWidget(self.play_button)
-        self.next_frame_button = QPushButton("Endavant")
+        self.next_frame_button = QPushButton(">>")
         self.next_frame_button.clicked.connect(self.step_forward)
         playback_controls.addWidget(self.next_frame_button)
+        playback_controls.addWidget(QLabel("Velocitat:"))
+        self.playback_speed_combo = QComboBox()
+        for label, _speed in self.playback_speed_options:
+            self.playback_speed_combo.addItem(label)
+        self.playback_speed_combo.setCurrentIndex(0)
+        self.playback_speed_combo.currentIndexChanged.connect(
+            self.set_playback_speed
+        )
+        self.set_playback_speed(self.playback_speed_combo.currentIndex())
+        playback_controls.addWidget(self.playback_speed_combo)
         self.timeline_slider = QSlider(Qt.Orientation.Horizontal)
         self.timeline_slider.setRange(0, 0)
         self.timeline_slider.valueChanged.connect(self.set_playback_frame)
@@ -657,31 +651,14 @@ class FlightWindow(QMainWindow):
             frame_count += untimed_count
             self.timeline_timestamps.extend([None] * untimed_count)
 
-        first_frame = min(
-            (
-                frame
-                for points in self.playback_points.values()
-                for frame, _ in points
-            ),
-            default=None,
-        )
-        self.earliest_flight_ids = {
-            track_id
-            for track_id, points in self.playback_points.items()
-            if points and points[0][0] == first_frame
-        }
-
         self.current_frame = 0
         max_frame = max(frame_count - 1, 0)
         self.timeline_slider.blockSignals(True)
         self.timeline_slider.setRange(0, max_frame)
         self.timeline_slider.setValue(0)
         self.timeline_slider.blockSignals(False)
-        has_frames = frame_count > 0
-        self.timeline_slider.setEnabled(has_frames)
-        self.previous_frame_button.setEnabled(has_frames)
-        self.next_frame_button.setEnabled(has_frames)
-        self.play_button.setEnabled(has_frames)
+        self.set_playback_speed(self.playback_speed_combo.currentIndex())
+        self.update_playback_controls()
         self.total_flights = len(flights)
         self.position_count.setText(
             f"Vols amb posició: {len(self.flights_with_history)}"
@@ -690,15 +667,11 @@ class FlightWindow(QMainWindow):
         self.flight_list.blockSignals(True)
         try:
             self.flight_list.clear()
-            for index, (flight, _) in enumerate(self.flights_with_history):
+            for flight, _ in self.flights_with_history:
                 item = QListWidgetItem(flight_label(flight))
                 item.setData(Qt.ItemDataRole.UserRole, flight.track_id)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(
-                    Qt.CheckState.Checked
-                    if index < 10 or flight.track_id in self.earliest_flight_ids
-                    else Qt.CheckState.Unchecked
-                )
+                item.setCheckState(Qt.CheckState.Checked)
                 self.flight_list.addItem(item)
         finally:
             self.flight_list.blockSignals(False)
@@ -730,11 +703,16 @@ class FlightWindow(QMainWindow):
         selected_ids = {flight.track_id for flight, _ in self.selected_flights()}
         visible_flights: list[tuple[Flight, list[TrackPoint]]] = []
         for flight, _ in self.flights_with_history:
-            visible_points = [
-                point
-                for frame, point in self.playback_points.get(flight.track_id, [])
-                if frame <= self.current_frame
-            ]
+            points = self.playback_points.get(flight.track_id, [])
+            is_active = bool(
+                points
+                and points[0][0] <= self.current_frame <= points[-1][0]
+            )
+            visible_points = (
+                [point for frame, point in points if frame <= self.current_frame]
+                if is_active
+                else []
+            )
             visible_flights.append((flight, visible_points))
         self.map_view.set_flights(
             visible_flights,
@@ -776,38 +754,63 @@ class FlightWindow(QMainWindow):
         self.current_frame = frame
         self.render_playback_frame()
 
+    def update_playback_controls(self) -> None:
+        is_playing = self.playback_timer.isActive()
+        has_frames = bool(self.timeline_timestamps)
+        can_seek = has_frames and not is_playing
+        self.timeline_slider.setEnabled(has_frames)
+        self.previous_frame_button.setEnabled(can_seek)
+        self.next_frame_button.setEnabled(can_seek)
+        self.playback_speed_combo.setEnabled(has_frames)
+        self.play_button.setEnabled(has_frames)
+        self.play_button.setText("Pausa" if is_playing else "Play")
+
+    def set_playback_speed(self, index: int) -> None:
+        speed = self.playback_speed_options[index][1]
+        frame_transitions = max(len(self.timeline_timestamps) - 1, 1)
+        interval_ms = (
+            self.simulation_duration_seconds
+            * 1000
+            / (speed * frame_transitions)
+        )
+        self.playback_timer.setInterval(max(1, round(interval_ms)))
+
     def toggle_playback(self) -> None:
         if not self.timeline_timestamps:
             return
         if self.playback_timer.isActive():
             self.playback_timer.stop()
-            self.play_button.setText("Play")
+            self.update_playback_controls()
             return
         if self.current_frame >= self.timeline_slider.maximum():
             self.timeline_slider.setValue(0)
-        self.play_button.setText("Pausa")
         self.playback_timer.start()
+        self.update_playback_controls()
 
     def advance_frame(self) -> None:
         if self.current_frame >= self.timeline_slider.maximum():
             self.playback_timer.stop()
-            self.play_button.setText("Play")
+            self.update_playback_controls()
             return
         self.timeline_slider.setValue(self.current_frame + 1)
         if self.current_frame >= self.timeline_slider.maximum():
             self.playback_timer.stop()
-            self.play_button.setText("Play")
+            self.update_playback_controls()
 
     def step_backward(self) -> None:
-        self.playback_timer.stop()
-        self.play_button.setText("Play")
-        self.timeline_slider.setValue(max(0, self.current_frame - 1))
+        step = self.frame_step_sizes[self.previous_frame_step_index]
+        self.previous_frame_step_index = (
+            self.previous_frame_step_index + 1
+        ) % len(self.frame_step_sizes)
+        self.timeline_slider.setValue(max(0, self.current_frame - step))
 
     def step_forward(self) -> None:
-        self.playback_timer.stop()
-        self.play_button.setText("Play")
+        step = self.frame_step_sizes[self.next_frame_step_index]
+        self.next_frame_step_index = (
+            self.next_frame_step_index + 1
+        ) % len(self.frame_step_sizes)
         self.timeline_slider.setValue(
-            min(self.timeline_slider.maximum(), self.current_frame + 1)
+            min(self.timeline_slider.maximum(), self.current_frame + step)
         )
 
     def fit_map(self) -> None:
@@ -816,11 +819,7 @@ class FlightWindow(QMainWindow):
         history_points = [point for _, points in selected for point in points]
         self.map_view.fit_to_flights(selected_ids, history_points)
 
-    def select_map_flight(
-        self,
-        current: QListWidgetItem | None,
-        _previous: QListWidgetItem | None,
-    ) -> None:
+    def select_map_flight(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
         track_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         self.map_view.select_aircraft(track_id)
 
@@ -840,16 +839,12 @@ class FlightWindow(QMainWindow):
             "Mercator · Arrossega per desplaçar · Roda del ratolí per fer zoom"
         )
 
-    def select_latest(self) -> None:
+    def select_all_flights(self) -> None:
         self.flight_list.blockSignals(True)
         try:
             for index in range(self.flight_list.count()):
                 item = self.flight_list.item(index)
-                item.setCheckState(
-                    Qt.CheckState.Checked
-                    if index < 10 or item.data(Qt.ItemDataRole.UserRole) in self.earliest_flight_ids
-                    else Qt.CheckState.Unchecked
-                )
+                item.setCheckState(Qt.CheckState.Checked)
         finally:
             self.flight_list.blockSignals(False)
         self.update_map()
@@ -862,7 +857,6 @@ class FlightWindow(QMainWindow):
         finally:
             self.flight_list.blockSignals(False)
         self.update_map()
-
 
 def main() -> int:
     app = QApplication(sys.argv)
