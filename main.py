@@ -455,54 +455,7 @@ def _message_time_seconds(message: AsterixMessage) -> float | None:
     return None
 
 
-def chronological_messages(asterix_messages: list[AsterixMessage]) -> list[AsterixMessage]:
-    timestamps = [_message_time_seconds(message) for message in asterix_messages]
-    timestamped_indices = [
-        index for index, timestamp in enumerate(timestamps) if timestamp is not None
-    ]
-    if not timestamped_indices:
-        return asterix_messages
-
-    chronological_times: dict[int, float] = {}
-    day_offset = 0.0
-    previous_time = None
-    for index in timestamped_indices:
-        timestamp = timestamps[index]
-        if timestamp is None:
-            continue
-        if previous_time is not None and previous_time - timestamp > 12 * 60 * 60:
-            day_offset += 24 * 60 * 60
-        chronological_times[index] = timestamp + day_offset
-        previous_time = timestamp
-
-    first_index = timestamped_indices[0]
-    last_index = timestamped_indices[-1]
-    for index in range(first_index):
-        chronological_times[index] = chronological_times[first_index]
-    for left_index, right_index in zip(
-        timestamped_indices, timestamped_indices[1:]
-    ):
-        for index in range(left_index + 1, right_index):
-            fraction = (index - left_index) / (right_index - left_index)
-            chronological_times[index] = (
-                chronological_times[left_index]
-                + fraction
-                * (chronological_times[right_index] - chronological_times[left_index])
-            )
-    for index in range(last_index + 1, len(asterix_messages)):
-        chronological_times[index] = chronological_times[last_index]
-
-    return [
-        message
-        for _, _, message in sorted(
-            (chronological_times[index], index, message)
-            for index, message in enumerate(asterix_messages)
-        )
-    ]
-
-
 def export_asterix_messages_csv(asterix_messages: list[AsterixMessage],csv_path: Path) -> None:
-    asterix_messages = chronological_messages(asterix_messages)
     data_item_order = {
         item_type: index
         for index, item_type in enumerate(
@@ -571,7 +524,6 @@ def export_asterix_messages_csv(asterix_messages: list[AsterixMessage],csv_path:
                     for column in columns
                 ]
             )
-
 
 def read_asterix_messages_bytes(binary_file_path: Path) -> bytes:
     data = binary_file_path.read_bytes()
