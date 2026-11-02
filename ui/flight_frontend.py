@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+import csv
 import json
 import math
 import sys
@@ -889,6 +890,10 @@ class FlightWindow(QMainWindow):
         clear_selection = QPushButton("Esborra la selecció")
         clear_selection.clicked.connect(self.clear_selection)
         sidebar_layout.addWidget(clear_selection)
+        self.export_csv_button = QPushButton("Exporta CSV")
+        self.export_csv_button.setEnabled(False)
+        self.export_csv_button.clicked.connect(self.export_csv)
+        sidebar_layout.addWidget(self.export_csv_button)
 
         self.metrics = QLabel()
         self.metrics.setStyleSheet("font-size: 14px; line-height: 1.5;")
@@ -994,6 +999,57 @@ class FlightWindow(QMainWindow):
 
         self.selected_file_label.setText(file_path.name)
         self.set_flights(flights)
+
+    def export_csv(self) -> None:
+        selected = self.selected_flights()
+        if not selected:
+            return
+
+        file_name, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exporta les trajectòries a CSV",
+            "vols.csv",
+            "Fitxers CSV (*.csv);;Tots els fitxers (*)",
+        )
+        if not file_name:
+            return
+
+        file_path = Path(file_name)
+        if not file_path.suffix:
+            file_path = file_path.with_suffix(".csv")
+
+        try:
+            with file_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
+                writer = csv.writer(csv_file)
+                writer.writerow(
+                    (
+                        "Indicatiu",
+                        "Identificador",
+                        "Temps UTC (s des de mitjanit)",
+                        "Latitud",
+                        "Longitud",
+                        "Altitud (ft)",
+                    )
+                )
+                for flight, points in selected:
+                    for point in points:
+                        writer.writerow(
+                            (
+                                flight.callsign or "",
+                                flight.track_id,
+                                "" if point.timestamp is None else point.timestamp,
+                                point.latitude,
+                                point.longitude,
+                                "" if point.altitude is None else point.altitude,
+                            )
+                        )
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                "Error en exportar el CSV",
+                f"No s'ha pogut desar {file_path.name}:\n{error}",
+            )
+            return
 
     def set_flights(self, flights: list[Flight]) -> None:
         self.playback_timer.stop()
@@ -1108,6 +1164,7 @@ class FlightWindow(QMainWindow):
 
     def update_map(self, *_args: object, fit: bool = False) -> None:
         selected = self.selected_flights()
+        self.export_csv_button.setEnabled(bool(selected))
         point_count = sum(len(points) for _, points in selected)
         self.metrics.setText(
             f"Vols descodificats: {self.total_flights}\n"
