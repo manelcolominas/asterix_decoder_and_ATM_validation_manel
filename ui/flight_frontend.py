@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from PySide6.QtGui import (
     QPen,
     QWheelEvent,
 )
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -90,6 +93,96 @@ WORLD_HALF_HEIGHT = EARTH_RADIUS_METERS * math.log(
     math.tan(math.pi / 4 + math.radians(MAX_MERCATOR_LATITUDE) / 2)
 )
 MAP_DATA_PATH = Path(__file__).resolve().parent / "data" / "ne_50m_admin_0_countries.geojson"
+AIRCRAFT_SVG_PATH = Path(__file__).resolve().parent / "aircraft_svgs"
+AIRCRAFT_MODELS = (
+    "737-max-8",
+    "747-8",
+    "777-300er",
+    "787-9",
+    "a321neo",
+    "a330-900",
+    "a350-900",
+    "a380",
+    "atr72-600",
+    "concorde",
+    "crj900",
+    "e195-e2",
+)
+AIRLINE_CALLSIGN_LIVERIES: dict[str, str] = {
+    "AAL": "american",
+    "ACA": "air-canada",
+    "AFR": "air-france",
+    "AFL": "aeroflot",
+    "AJA": "ajet",
+    "ANA": "ana",
+    "ASA": "alaska",
+    "BAW": "british-airways",
+    "CPA": "cathay-pacific",
+    "DAL": "delta",
+    "DHK": "dhl",
+    "DLH": "lufthansa",
+    "EZY": "easyjet",
+    "ETD": "etihad",
+    "FDX": "fedex",
+    "IBE": "iberia",
+    "JAL": "jal",
+    "KAL": "korean-air",
+    "KLM": "klm",
+    "LAT": "latam",
+    "LAN": "latam",
+    "SIA": "singapore-airlines",
+    "SVA": "saudia",
+    "SWA": "southwest",
+    "SWR": "swiss",
+    "SXS": "sunexpress",
+    "THY": "turkish-airlines",
+    "UAL": "united",
+    "UAE": "emirates",
+    "UPS": "ups",
+    "WJA": "westjet",
+    "WZZ": "wizz-air",
+    "QFA": "qantas",
+    "QTR": "qatar-airways",
+    "PGT": "pegasus",
+    "RYR": "ryanair",
+    "TAM": "latam",
+    "TKJ": "ajet",
+}
+
+
+def aircraft_svg_path(flight: Flight) -> Path:
+    """Choose a stable visual model and the matching callsign livery, when known."""
+    model_index = zlib.crc32(flight.track_id.encode("utf-8")) % len(AIRCRAFT_MODELS)
+    model = AIRCRAFT_MODELS[model_index]
+    callsign = (flight.callsign or "").strip().upper()
+    livery = AIRLINE_CALLSIGN_LIVERIES.get(callsign[:3], "blueprint")
+    asset_path = AIRCRAFT_SVG_PATH / model / f"{livery}.svg"
+    if not asset_path.is_file():
+        asset_path = AIRCRAFT_SVG_PATH / model / "blueprint.svg"
+    if not asset_path.is_file():
+        raise FileNotFoundError(
+            f"No hi ha cap icona d'avió per al model {model}: {asset_path}"
+        )
+    return asset_path
+
+
+def track_heading(history: list[TrackPoint]) -> float | None:
+    if len(history) < 2:
+        return None
+
+    previous, current = history[-2], history[-1]
+    latitude1 = math.radians(previous.latitude)
+    latitude2 = math.radians(current.latitude)
+    longitude_delta = math.radians(current.longitude - previous.longitude)
+    if previous.latitude == current.latitude and previous.longitude == current.longitude:
+        return None
+
+    y = math.sin(longitude_delta) * math.cos(latitude2)
+    x = (
+        math.cos(latitude1) * math.sin(latitude2)
+        - math.sin(latitude1) * math.cos(latitude2) * math.cos(longitude_delta)
+    )
+    return math.degrees(math.atan2(y, x)) % 360
 
 
 @dataclass
@@ -97,6 +190,7 @@ class FlightItems:
     trail: QGraphicsPathItem
     marker_group: QGraphicsItemGroup
     marker: QGraphicsEllipseItem
+    aircraft_icon: QGraphicsSvgItem
     label: QGraphicsSimpleTextItem
     history_signature: tuple[tuple[float, float], ...]
     color: QColor
@@ -121,6 +215,7 @@ class FlightMap(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._flight_items: dict[str, FlightItems] = {}
+        self._svg_renderers: dict[Path, QSvgRenderer] = {}
         self._selected_aircraft: str | None = None
         self.load_basemap()
         self.map_scene.setSceneRect(
@@ -260,19 +355,49 @@ class FlightMap(QGraphicsView):
         marker = QGraphicsEllipseItem(-6, -6, 12, 12, marker_group)
         marker.setBrush(QBrush(color))
         marker.setPen(QPen(QColor("#ffffff"), 1.5))
+        svg_path = aircraft_svg_path(flight)
+        renderer = self._svg_renderers.get(svg_path)
+        if renderer is None:
+            renderer = QSvgRenderer(str(svg_path))
+            if not renderer.isValid():
+                raise ValueError(f"No s'ha pogut carregar la icona d'avió: {svg_path}")
+            self._svg_renderers[svg_path] = renderer
+        aircraft_icon = QGraphicsSvgItem(marker_group)
+        aircraft_icon.setSharedRenderer(renderer)
+        icon_bounds = aircraft_icon.boundingRect()
+        if icon_bounds.isEmpty():
+            raise ValueError(f"La icona d'avió no té dimensions vàlides: {svg_path}")
+        icon_scale = 26 / icon_bounds.height()
+        aircraft_icon.setScale(icon_scale)
+        aircraft_icon.setTransformOriginPoint(icon_bounds.center())
+        aircraft_icon.setPos(
+            -icon_bounds.center().x(),
+            -icon_bounds.center().y(),
+        )
         label = QGraphicsSimpleTextItem(marker_group)
         label.setBrush(QBrush(QColor("#263746")))
         label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
         label.setPos(9, -9)
         self.map_scene.addItem(marker_group)
 
-        items = FlightItems(trail=trail, marker_group=marker_group, marker=marker, label=label, history_signature=tuple((point.longitude, point.latitude) for point in history), color=color)
+        items = FlightItems(
+            trail=trail,
+            marker_group=marker_group,
+            marker=marker,
+            aircraft_icon=aircraft_icon,
+            label=label,
+            history_signature=tuple((point.longitude, point.latitude) for point in history),
+            color=color,
+        )
         self.update_flight_items(items, flight, history, playback)
         return items
 
     def update_flight_items(self, items: FlightItems, flight: Flight, history: list[TrackPoint], playback: bool) -> None:
         current = history[-1] if playback else self._current_position(flight, history)
         items.marker_group.setPos(self.project(current.longitude, current.latitude))
+        heading = track_heading(history)
+        if heading is not None:
+            items.aircraft_icon.setRotation(heading)
         items.label.setText(flight_label(flight))
         details = [flight_label(flight)]
         if current.altitude is not None:
@@ -473,6 +598,12 @@ class FlightWindow(QMainWindow):
         sidebar_layout.addWidget(
             QLabel("Tria un fitxer ASTERIX per visualitzar els vols i les trajectòries.")
         )
+        aircraft_note = QLabel(
+            "La companyia s'infereix de l'indicatiu quan es reconeix. "
+            "El model de l'avió és només visual: aquestes dades no l'identifiquen."
+        )
+        aircraft_note.setWordWrap(True)
+        sidebar_layout.addWidget(aircraft_note)
 
         choose_file = QPushButton("Tria un fitxer per descodificar")
         choose_file.clicked.connect(self.choose_file)
