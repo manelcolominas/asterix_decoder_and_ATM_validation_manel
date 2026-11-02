@@ -6,13 +6,21 @@ from html import escape
 import folium
 import streamlit as st
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from ci.fligth import Flight, TrackPoint, build_flights
 from main import run_app
+from ci.asterix_message_processing import filter_asterix_messages_by_coordinates
 
 
 @st.cache_data(show_spinner="Descodificant les dades ASTERIX...")
 def load_flights() -> list[Flight]:
-    return build_flights(run_app())
+    messages = run_app()
+    filtered_messages = filter_asterix_messages_by_coordinates(messages)
+    return build_flights(filtered_messages)
 
 
 def valid_history(flight: Flight) -> list[TrackPoint]:
@@ -167,4 +175,21 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("FLIGHT_FRONTEND_STREAMLIT") == "1":
+        main()
+    else:
+        env = os.environ.copy()
+        env["FLIGHT_FRONTEND_STREAMLIT"] = "1"
+
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "streamlit",
+                "run",
+                str(Path(__file__).resolve()),
+                "--server.headless=false",
+            ],
+            env=env,
+            check=True,
+        )
