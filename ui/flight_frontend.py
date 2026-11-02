@@ -216,6 +216,8 @@ class FlightMap(QGraphicsView):
                 label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
                 label.setPos(self.project(label_x, label_y))
                 label.setZValue(-2)
+                label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                
                 self.map_scene.addItem(label)
 
         graticule = QPainterPath()
@@ -227,6 +229,7 @@ class FlightMap(QGraphicsView):
             graticule.lineTo(self.project(180, latitude))
         grid_item = self.map_scene.addPath(graticule, QPen(QColor("#9db9c5"), 0))
         grid_item.setZValue(-1)
+        grid_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
     @staticmethod
     def _current_position(flight: Flight, history: list[TrackPoint]) -> TrackPoint:

@@ -1,0 +1,7 @@
+
+================================================================================
+FILE: main.py
+================================================================================
+
+
+ERROR reading main.py: Failed to open file 'C:\\Users\\manel\\Documents\\Educació\\Universitat\\6è any\\1r Quadrimestre\\Projectes per a la Gestió del Trànsit Aeri\\Projectes\\Projecte 2 i 3\\asterix_decoder_and_ATM_validation_manel\\main.py' as type py.
