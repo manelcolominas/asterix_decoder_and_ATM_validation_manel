@@ -3,12 +3,30 @@ from __future__ import annotations
 import json
 import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QGraphicsEllipseItem,
+    QGraphicsItem,
+    QGraphicsItemGroup,
+    QGraphicsPathItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -19,7 +37,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from fligth import Flight, TrackPoint, build_flights
 from main import run_pipeline
@@ -57,120 +74,354 @@ def flight_label(flight: Flight) -> str:
     return f"{flight.callsign or 'Sense indicatiu'} · {flight.track_id}"
 
 
-def map_html(selected_flights: list[tuple[Flight, list[TrackPoint]]]) -> str:
-    flights_data = []
-    all_points = []
-    for index, (flight, points) in enumerate(selected_flights):
-        color = COLORS[index % len(COLORS)]
-        coordinates = [[point.latitude, point.longitude] for point in points]
-        all_points.extend(points)
+def flight_color(index: int, flight_count: int) -> QColor:
+    if flight_count <= len(COLORS):
+        return QColor(COLORS[index])
+    hue = round(index * 360 / flight_count) % 360
+    return QColor.fromHsv(hue, 190, 210)
 
+
+EARTH_RADIUS_METERS = 6_378_137.0
+MAX_MERCATOR_LATITUDE = 85.05112878
+WORLD_HALF_WIDTH = math.pi * EARTH_RADIUS_METERS
+WORLD_HALF_HEIGHT = EARTH_RADIUS_METERS * math.log(
+    math.tan(math.pi / 4 + math.radians(MAX_MERCATOR_LATITUDE) / 2)
+)
+MAP_DATA_PATH = Path(__file__).resolve().parent / "data" / "ne_50m_admin_0_countries.geojson"
+
+
+@dataclass
+class _FlightItems:
+    trail: QGraphicsPathItem
+    marker_group: QGraphicsItemGroup
+    marker: QGraphicsEllipseItem
+    label: QGraphicsSimpleTextItem
+    history_signature: tuple[tuple[float, float], ...]
+    color: QColor
+
+
+class FlightMap(QGraphicsView):
+    aircraftSelected = Signal(str)
+    coordinateChanged = Signal(float, float)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.map_scene = QGraphicsScene(self)
+        self.setScene(self.map_scene)
+        self.setMinimumSize(500, 400)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setBackgroundBrush(QColor("#cfe5f2"))
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._flight_items: dict[str, _FlightItems] = {}
+        self._selected_aircraft: str | None = None
+        self._load_basemap()
+        self.map_scene.setSceneRect(
+            QRectF(
+                -WORLD_HALF_WIDTH,
+                -WORLD_HALF_HEIGHT,
+                WORLD_HALF_WIDTH * 2,
+                WORLD_HALF_HEIGHT * 2,
+            )
+        )
+        self.fit_to_flights()
+
+    @staticmethod
+    def project(longitude: float, latitude: float) -> QPointF:
+        latitude = max(-MAX_MERCATOR_LATITUDE, min(MAX_MERCATOR_LATITUDE, latitude))
+        x = EARTH_RADIUS_METERS * math.radians(longitude)
+        y = -EARTH_RADIUS_METERS * math.log(
+            math.tan(math.pi / 4 + math.radians(latitude) / 2)
+        )
+        return QPointF(x, y)
+
+    @staticmethod
+    def _polygons(geometry: dict[str, object]) -> list[list[list[list[float]]]]:
+        geometry_type = geometry.get("type")
+        coordinates = geometry.get("coordinates")
+        if geometry_type == "Polygon" and isinstance(coordinates, list):
+            return [coordinates]
+        if geometry_type == "MultiPolygon" and isinstance(coordinates, list):
+            return coordinates
+        return []
+
+    def _load_basemap(self) -> None:
+        data = json.loads(MAP_DATA_PATH.read_text(encoding="utf-8"))
+        if data.get("type") != "FeatureCollection" or not isinstance(data.get("features"), list):
+            raise ValueError(
+                f"El fitxer cartogràfic no és una col·lecció GeoJSON vàlida: {MAP_DATA_PATH}"
+            )
+
+        for feature in data["features"]:
+            geometry = feature.get("geometry")
+            properties = feature.get("properties") or {}
+            if not isinstance(geometry, dict):
+                continue
+
+            country_path = QPainterPath()
+            country_path.setFillRule(Qt.FillRule.OddEvenFill)
+            for polygon in self._polygons(geometry):
+                for ring in polygon:
+                    projected = [
+                        self.project(coordinate[0], coordinate[1])
+                        for coordinate in ring
+                        if isinstance(coordinate, list)
+                        and len(coordinate) >= 2
+                        and isinstance(coordinate[0], (int, float))
+                        and isinstance(coordinate[1], (int, float))
+                        and math.isfinite(coordinate[0])
+                        and math.isfinite(coordinate[1])
+                    ]
+                    if len(projected) < 3:
+                        continue
+                    country_path.moveTo(projected[0])
+                    for point in projected[1:]:
+                        country_path.lineTo(point)
+                    country_path.closeSubpath()
+
+            if country_path.isEmpty():
+                continue
+            country_item = self.map_scene.addPath(
+                country_path,
+                QPen(QColor("#a3ad9f"), 0),
+                QBrush(QColor("#e9e6d5")),
+            )
+            country_item.setZValue(-3)
+
+            country_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            country_item.setFlag(
+                QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
+                False,
+            )
+
+            label_rank = properties.get("LABELRANK", 99)
+            label_x = properties.get("LABEL_X")
+            label_y = properties.get("LABEL_Y")
+            country_name = properties.get("ADMIN") or properties.get("NAME")
+            if (
+                isinstance(label_rank, (int, float))
+                and label_rank <= 4
+                and isinstance(label_x, (int, float))
+                and isinstance(label_y, (int, float))
+                and country_name
+            ):
+                label = QGraphicsSimpleTextItem(str(country_name))
+                label.setBrush(QBrush(QColor("#778274")))
+                label.setFont(QFont("Arial", 9))
+                label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+                label.setPos(self.project(label_x, label_y))
+                label.setZValue(-2)
+                self.map_scene.addItem(label)
+
+        graticule = QPainterPath()
+        for longitude in range(-180, 181, 10):
+            graticule.moveTo(self.project(longitude, -MAX_MERCATOR_LATITUDE))
+            graticule.lineTo(self.project(longitude, MAX_MERCATOR_LATITUDE))
+        for latitude in range(-80, 81, 10):
+            graticule.moveTo(self.project(-180, latitude))
+            graticule.lineTo(self.project(180, latitude))
+        grid_item = self.map_scene.addPath(graticule, QPen(QColor("#9db9c5"), 0))
+        grid_item.setZValue(-1)
+
+    @staticmethod
+    def _current_position(flight: Flight, history: list[TrackPoint]) -> TrackPoint:
         current = flight.position
         if (
-            current is not None
-            and math.isfinite(current.latitude)
-            and math.isfinite(current.longitude)
-            and -90 <= current.latitude <= 90
-            and -180 <= current.longitude <= 180
+            current is None
+            or not math.isfinite(current.latitude)
+            or not math.isfinite(current.longitude)
+            or not -90 <= current.latitude <= 90
+            or not -180 <= current.longitude <= 180
         ):
-            current_coordinates = [current.latitude, current.longitude]
-        else:
-            current_coordinates = coordinates[-1]
+            return history[-1]
+        return current
 
-        flights_data.append(
-            {
-                "callsign": flight.callsign or "Sense indicatiu",
-                "track_id": flight.track_id,
-                "altitude": current.altitude if current is not None else None,
-                "color": color,
-                "coordinates": coordinates,
-                "current": current_coordinates,
-            }
+    def _create_flight_items(
+        self,
+        flight: Flight,
+        history: list[TrackPoint],
+        color: QColor,
+    ) -> _FlightItems:
+        path = QPainterPath()
+        path.moveTo(self.project(history[0].longitude, history[0].latitude))
+        for point in history[1:]:
+            path.lineTo(self.project(point.longitude, point.latitude))
+        trail = self.map_scene.addPath(
+            path,
+            QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap),
+        )
+        trail.setZValue(1)
+
+        marker_group = QGraphicsItemGroup()
+        marker_group.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        marker_group.setZValue(3)
+        marker = QGraphicsEllipseItem(-6, -6, 12, 12, marker_group)
+        marker.setBrush(QBrush(color))
+        marker.setPen(QPen(QColor("#ffffff"), 1.5))
+        label = QGraphicsSimpleTextItem(marker_group)
+        label.setBrush(QBrush(QColor("#263746")))
+        label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
+        label.setPos(9, -9)
+        self.map_scene.addItem(marker_group)
+
+        items = _FlightItems(
+            trail=trail,
+            marker_group=marker_group,
+            marker=marker,
+            label=label,
+            history_signature=tuple((point.longitude, point.latitude) for point in history),
+            color=color,
+        )
+        self._update_flight_items(items, flight, history)
+        return items
+
+    def _update_flight_items(
+        self,
+        items: _FlightItems,
+        flight: Flight,
+        history: list[TrackPoint],
+    ) -> None:
+        current = self._current_position(flight, history)
+        items.marker_group.setPos(self.project(current.longitude, current.latitude))
+        items.label.setText(flight_label(flight))
+        details = [flight_label(flight)]
+        if current.altitude is not None:
+            details.append(f"Altitud: {round(current.altitude)} ft")
+        details.append(f"{current.latitude:.5f}°, {current.longitude:.5f}°")
+        items.marker_group.setToolTip("\n".join(details))
+        items.marker_group.setData(0, flight.track_id)
+        items.trail.setData(0, flight.track_id)
+        items.marker.setPen(
+            QPen(
+                QColor("#facc15") if flight.track_id == self._selected_aircraft else QColor("#ffffff"),
+                3 if flight.track_id == self._selected_aircraft else 1.5,
+            )
         )
 
-    center = [
-        sum(point.latitude for point in all_points) / len(all_points),
-        sum(point.longitude for point in all_points) / len(all_points),
-    ] if all_points else [41.3874, 2.1686]
-    bounds = [
-        [min(point.latitude for point in all_points), min(point.longitude for point in all_points)],
-        [max(point.latitude for point in all_points), max(point.longitude for point in all_points)],
-    ] if all_points else None
-    flights_json = json.dumps(flights_data, ensure_ascii=False).replace("<", "\\u003c")
-    bounds_json = json.dumps(bounds)
-    center_json = json.dumps(center)
+    def set_flights(
+        self,
+        flights: list[tuple[Flight, list[TrackPoint]]],
+        visible_ids: set[str] | None = None,
+        fit: bool = False,
+    ) -> None:
+        flight_ids = {flight.track_id for flight, _ in flights}
+        for removed_id in self._flight_items.keys() - flight_ids:
+            items = self._flight_items.pop(removed_id)
+            self.map_scene.removeItem(items.trail)
+            self.map_scene.removeItem(items.marker_group)
 
-    return f"""<!doctype html>
-<html lang="ca">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <style>
-    html, body, #map {{ height: 100%; margin: 0; }}
-    .empty {{ padding: 1rem; color: #475569; font: 14px sans-serif; }}
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script>
-    const flights = {flights_json};
-    const bounds = {bounds_json};
-    const map = L.map('map').setView({center_json}, 7);
-    L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }}).addTo(map);
+        for index, (flight, history) in enumerate(flights):
+            track_id = flight.track_id
+            if not history:
+                continue
+            color = flight_color(index, len(flights))
+            signature = tuple((point.longitude, point.latitude) for point in history)
+            items = self._flight_items.get(track_id)
+            if items is None or items.history_signature != signature or items.color != color:
+                if items is not None:
+                    self.map_scene.removeItem(items.trail)
+                    self.map_scene.removeItem(items.marker_group)
+                items = self._create_flight_items(flight, history, color)
+                self._flight_items[track_id] = items
+            self._update_flight_items(items, flight, history)
+            visible = visible_ids is None or track_id in visible_ids
+            items.trail.setVisible(visible)
+            items.marker_group.setVisible(visible)
 
-    function tooltipContent(text) {{
-      const content = document.createElement('span');
-      content.textContent = text;
-      return content;
-    }}
+        if self._selected_aircraft not in flight_ids:
+            self._selected_aircraft = None
+        if fit:
+            self.fit_to_flights(visible_ids)
 
-    for (const flight of flights) {{
-      const label = `${{flight.callsign}} · ${{flight.track_id}}`;
-      if (flight.coordinates.length > 1) {{
-        L.polyline(flight.coordinates, {{
-          color: flight.color,
-          weight: 3,
-          opacity: 0.85
-        }}).addTo(map).bindTooltip(tooltipContent(label));
-      }}
+    def select_aircraft(self, track_id: str | None) -> None:
+        self._selected_aircraft = track_id
+        for flight_id, items in self._flight_items.items():
+            selected = flight_id == track_id
+            items.marker.setPen(
+                QPen(QColor("#facc15") if selected else QColor("#ffffff"), 3 if selected else 1.5)
+            )
 
-      const popup = document.createElement('div');
-      const callsign = document.createElement('strong');
-      callsign.textContent = flight.callsign;
-      popup.append(callsign, document.createElement('br'));
-      popup.append(document.createTextNode(flight.track_id));
-      if (flight.altitude !== null) {{
-        popup.append(document.createElement('br'));
-        popup.append(document.createTextNode(`Altitud: ${{Math.round(flight.altitude)}} ft`));
-      }}
+    def fit_to_flights(self, visible_ids: set[str] | None = None) -> None:
+        points = [
+            point
+            for track_id, items in self._flight_items.items()
+            if visible_ids is None or track_id in visible_ids
+            for point in items.history_signature
+        ]
+        if points:
+            projected = [self.project(longitude, latitude) for longitude, latitude in points]
+            min_x = min(point.x() for point in projected)
+            max_x = max(point.x() for point in projected)
+            min_y = min(point.y() for point in projected)
+            max_y = max(point.y() for point in projected)
+            rect = QRectF(
+                min_x,
+                min_y,
+                max(max_x - min_x, 20_000),
+                max(max_y - min_y, 20_000),
+            )
+            horizontal_margin = max(rect.width() * 0.12, 20_000)
+            vertical_margin = max(rect.height() * 0.12, 20_000)
+            rect.adjust(
+                -horizontal_margin,
+                -vertical_margin,
+                horizontal_margin,
+                vertical_margin,
+            )
+        else:
+            north_west = self.project(-12, 48)
+            south_east = self.project(15, 34)
+            rect = QRectF(north_west, south_east).normalized()
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
-      L.circleMarker(flight.current, {{
-        radius: 7,
-        color: flight.color,
-        fillColor: flight.color,
-        fillOpacity: 0.9
-      }}).addTo(map)
-        .bindTooltip(tooltipContent(label))
-        .bindPopup(popup, {{ maxWidth: 300 }});
-    }}
+    def zoom_in(self) -> None:
+        self._zoom(1.25)
 
-    if (bounds) {{
-      map.fitBounds(bounds, {{ padding: [24, 24] }});
-    }} else {{
-      const message = document.createElement('div');
-      message.className = 'empty';
-      message.textContent = 'Selecciona vols per mostrar-ne les trajectòries.';
-      message.style.cssText = 'position:fixed;top:1rem;left:1rem;z-index:1000;background:white;';
-      document.body.append(message);
-    }}
-  </script>
-</body>
-</html>"""
+    def zoom_out(self) -> None:
+        self._zoom(0.8)
+
+    def _zoom(self, factor: float) -> None:
+        current_scale = self.transform().m11()
+        if (factor > 1 and current_scale >= 0.05) or (factor < 1 and current_scale <= 0.000002):
+            return
+        self.scale(factor, factor)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            item = self.itemAt(event.position().toPoint())
+            while item is not None and item.data(0) is None:
+                item = item.parentItem()
+            if item is not None:
+                track_id = item.data(0)
+                if isinstance(track_id, str):
+                    self.select_aircraft(track_id)
+                    self.aircraftSelected.emit(track_id)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        point = self.mapToScene(event.position().toPoint())
+        longitude = math.degrees(point.x() / EARTH_RADIUS_METERS)
+        mercator_y = max(
+            -math.pi,
+            min(math.pi, -point.y() / EARTH_RADIUS_METERS),
+        )
+        latitude = math.degrees(2 * math.atan(math.exp(mercator_y)) - math.pi / 2)
+        self.coordinateChanged.emit(latitude, longitude)
+        super().mouseMoveEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+        factor = 1.25 if delta > 0 else 0.8
+        self._zoom(factor)
+        event.accept()
 
 
 class FlightWindow(QMainWindow):
@@ -210,8 +461,9 @@ class FlightWindow(QMainWindow):
         sidebar_layout.addWidget(QLabel("Es mostren inicialment els 10 vols més recents."))
 
         self.flight_list = QListWidget()
-        self.flight_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.flight_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.flight_list.itemChanged.connect(self.update_map)
+        self.flight_list.currentItemChanged.connect(self.select_map_flight)
         sidebar_layout.addWidget(self.flight_list, 1)
 
         select_latest = QPushButton("Selecciona els 10 més recents")
@@ -225,10 +477,32 @@ class FlightWindow(QMainWindow):
         self.metrics.setStyleSheet("font-size: 14px; line-height: 1.5;")
         sidebar_layout.addWidget(self.metrics)
 
-        self.map_view = QWebEngineView()
-        self.map_view.setMinimumSize(500, 400)
+        self.map_view = FlightMap()
+        self.map_view.aircraftSelected.connect(self.select_list_flight)
+        self.map_view.coordinateChanged.connect(self.show_coordinates)
+        map_panel = QWidget()
+        map_layout = QVBoxLayout(map_panel)
+        controls = QHBoxLayout()
+        zoom_in = QPushButton("Apropa")
+        zoom_in.clicked.connect(self.map_view.zoom_in)
+        controls.addWidget(zoom_in)
+        zoom_out = QPushButton("Allunya")
+        zoom_out.clicked.connect(self.map_view.zoom_out)
+        controls.addWidget(zoom_out)
+        fit_map = QPushButton("Ajusta als vols")
+        fit_map.clicked.connect(self.fit_map)
+        controls.addWidget(fit_map)
+        controls.addStretch(1)
+        map_layout.addLayout(controls)
+        map_layout.addWidget(self.map_view, 1)
+        self.coordinates_label = QLabel(
+            "Projecció Mercator · Arrossega per desplaçar · "
+            "Roda del ratolí per fer zoom"
+        )
+        map_layout.addWidget(self.coordinates_label)
+
         layout.addWidget(sidebar)
-        layout.addWidget(self.map_view, 1)
+        layout.addWidget(map_panel, 1)
         layout.setStretch(1, 1)
         self.setCentralWidget(central_widget)
 
@@ -293,7 +567,7 @@ class FlightWindow(QMainWindow):
                 self.flight_list.addItem(item)
         finally:
             self.flight_list.blockSignals(False)
-        self.update_map()
+        self.update_map(fit=True)
 
     def selected_flights(self) -> list[tuple[Flight, list[TrackPoint]]]:
         selected_ids = {
@@ -307,7 +581,7 @@ class FlightWindow(QMainWindow):
             if track_id in selected_ids
         ]
 
-    def update_map(self, *_args: object) -> None:
+    def update_map(self, *_args: object, fit: bool = False) -> None:
         selected = self.selected_flights()
         point_count = sum(len(points) for _, points in selected)
         self.metrics.setText(
@@ -315,9 +589,38 @@ class FlightWindow(QMainWindow):
             f"Vols al mapa: {len(selected)}\n"
             f"Punts de trajectòria: {point_count}"
         )
-        self.map_view.setHtml(
-            map_html(selected),
-            QUrl("https://www.openstreetmap.org/"),
+        self.map_view.set_flights(
+            self.flights_with_history,
+            visible_ids={flight.track_id for flight, _ in selected},
+            fit=fit,
+        )
+
+    def fit_map(self) -> None:
+        selected_ids = {flight.track_id for flight, _ in self.selected_flights()}
+        self.map_view.fit_to_flights(selected_ids)
+
+    def select_map_flight(
+        self,
+        current: QListWidgetItem | None,
+        _previous: QListWidgetItem | None,
+    ) -> None:
+        track_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+        self.map_view.select_aircraft(track_id)
+
+    def select_list_flight(self, track_id: str) -> None:
+        for index in range(self.flight_list.count()):
+            item = self.flight_list.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == track_id:
+                self.flight_list.setCurrentItem(item)
+                return
+
+    def show_coordinates(self, latitude: float, longitude: float) -> None:
+        lat_direction = "N" if latitude >= 0 else "S"
+        lon_direction = "E" if longitude >= 0 else "W"
+        self.coordinates_label.setText(
+            f"Latitud: {abs(latitude):.4f}° {lat_direction}  ·  "
+            f"Longitud: {abs(longitude):.4f}° {lon_direction}  ·  "
+            "Mercator · Arrossega per desplaçar · Roda del ratolí per fer zoom"
         )
 
     def select_latest(self) -> None:
@@ -345,7 +648,15 @@ class FlightWindow(QMainWindow):
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Seguiment de vols ASTERIX")
-    window = FlightWindow()
+    try:
+        window = FlightWindow()
+    except (OSError, ValueError) as error:
+        QMessageBox.critical(
+            None,
+            "Error en carregar el mapa",
+            f"No s'ha pogut llegir la cartografia local:\n{error}",
+        )
+        return 1
     window.show()
     return app.exec()
 
