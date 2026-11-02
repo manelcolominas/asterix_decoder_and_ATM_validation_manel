@@ -6,7 +6,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from main import AsterixMessage, CategoryMessage, DataRecord
-from ci.asterix_message_processing import calculate_qnh_corrected_altitude
 
 @dataclass
 class TrackPoint:
@@ -75,9 +74,6 @@ def get_timestamp(category: CategoryMessage, item_values: dict[str, dict[str, An
 
 
 def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
-    corrected_altitude = calculate_qnh_corrected_altitude(category, record)
-    if corrected_altitude is not None:
-        return corrected_altitude
 
     item_values = get_item_values(record)
     if category == CategoryMessage.CAT021:

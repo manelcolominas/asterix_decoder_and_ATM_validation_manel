@@ -397,6 +397,7 @@ def run_app():
     # binary_file_path = Path( r"inputs\asterix_radar.ast") # cat048
     # binary_file_path = Path( r"inputs\asterix_adsb.ast") # cat021
     binary_file_path = Path( r"inputs\asterix_combinado.ast") # cat048 + cat021
+    print(f"Running pipeline for file: {binary_file_path}")
     return run_pipeline(binary_file_path)
 
 
@@ -456,13 +457,70 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
         chunk_len = len(chunk)
         while offset < chunk_len:
             end = offset + ((chunk[offset + 1] << 8) | chunk[offset + 2])
-            if chunk[offset] in CATEGORY_VALUES:
+            if (chunk[offset] == CategoryMessage.CAT021.value and message_has_position_in_area(chunk, offset, end)):
                 messages.append(decode_asterix_message(chunk, offset, end))
             offset = end
         return messages
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+def message_has_position_in_area(data: bytes, start: int, end: int ) -> bool:
+    if data[start] != CategoryMessage.CAT021.value:
+        return False
+
+    dispatch = get_dispatch(CategoryMessage.CAT021)
+    offset = start + 3
+    position_in_area = False
+    ground_report = False
+
+    while offset < end:
+        present: tuple = ()
+        fspec_octet_index = 0
+
+        while True:
+            if offset >= end:
+                raise ValueError("Missatge ASTERIX truncat mentre es llegia l'FSPEC")
+
+            fspec_octet = data[offset]
+            offset += 1
+
+            if fspec_octet_index < len(dispatch):
+                present += dispatch[fspec_octet_index][fspec_octet]
+
+            fspec_octet_index += 1
+            if not fspec_octet & 1:
+                break
+
+        for entry in present:
+            if entry is None:
+                raise ValueError("FRN ASTERIX sense definició")
+
+            item_type, _, fixed_length, end_fn, end_param, _ = entry
+
+            if fixed_length is not None:
+                item_end = offset + fixed_length
+            else:
+                item_end = end_fn(data, offset, end_param)
+
+            if item_end > end:
+                raise ValueError("Camp ASTERIX fora dels límits del missatge")
+
+            if item_type is DataItemType.I021_040 and item_end - offset > 1:
+                ground_report |= bool(data[offset + 1] & 0x40)
+            elif item_type is DataItemType.I021_131:
+                position = decode_data_item_I021_131(item_type,data[offset:item_end])
+                coordinates = { subfield.name: subfield.content for subfield in position.content}
+                latitude = coordinates["Latitude"]
+                longitude = coordinates["Longitude"]
+
+                if 40.9 < latitude < 41.7 and 1.5 < longitude < 2.6:
+                    position_in_area = True
+
+            offset = item_end
+
+    return position_in_area and not ground_report
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
@@ -1583,6 +1641,48 @@ def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     b1b = value & 0b1111
 
     return DataItem(item_type,[DataItemSubfield(pos=0, name="COM", content=com), DataItemSubfield(pos=0, name="STAT", content=stat ), DataItemSubfield(pos=0, name="SI", content=si),DataItemSubfield(pos=1,name="MSSC",content=mssc), DataItemSubfield( pos=1, name="ARC", content=arc), DataItemSubfield(pos=1, name="AIC", content=aic ), DataItemSubfield(pos=1, name="B1A", content=b1a), DataItemSubfield(pos=1,name="B1B",content=b1b)])
+
+def get_item_values(record: DataRecord, item_type: str) -> dict[str, Any] | None:
+    for field in record.fields:
+        if field.item.item_type.value == item_type:
+            return {subfield.name: subfield.content for subfield in field.item.content}
+    return None
+
+def calculate_qnh_corrected_altitude(category: CategoryMessage,record: DataRecord) -> float | None:
+    if category == CategoryMessage.CAT021:
+        altitude_data = get_item_values(record, "I021/145")
+        pressure_data = get_item_values(record, "I021/REF")
+
+        if altitude_data is None or pressure_data is None:
+            return None
+
+        flight_level = altitude_data.get("Flight Level")
+        qnh_hpa = pressure_data.get("BPS")
+
+    elif category == CategoryMessage.CAT048:
+        altitude_data = get_item_values(record, "I048/090")
+        pressure_data = get_item_values(record, "I048/250")
+
+        if altitude_data is None or pressure_data is None:
+            return None
+
+        # No aplicar la correcció si el flight level no és vàlid o és garbled.
+        if altitude_data.get("V") != 0 or altitude_data.get("G") != 0:
+            return None
+
+        flight_level = altitude_data.get("Flight Level")
+        qnh_hpa = pressure_data.get("Barometric Pressure (mb)")
+
+    else:
+        return None
+
+    if not isinstance(flight_level, (int, float)):
+        return None
+    if not isinstance(qnh_hpa, (int, float)):
+        return None
+
+    pressure_altitude_ft = flight_level * 100
+    return pressure_altitude_ft + (qnh_hpa - 1013.25) * 27
 
 ######################  Item decoder lookup
 
