@@ -4,10 +4,11 @@ import json
 import math
 import sys
 import zlib
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -15,9 +16,13 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPainterPath,
+    QPixmap,
     QPen,
+    QResizeEvent,
+    QTransform,
     QWheelEvent,
 )
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
@@ -28,6 +33,7 @@ from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsItemGroup,
     QGraphicsPathItem,
+    QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
@@ -93,6 +99,16 @@ WORLD_HALF_HEIGHT = EARTH_RADIUS_METERS * math.log(
     math.tan(math.pi / 4 + math.radians(MAX_MERCATOR_LATITUDE) / 2)
 )
 MAP_DATA_PATH = Path(__file__).resolve().parent / "data" / "ne_50m_admin_0_countries.geojson"
+WORLD_IMAGERY_TILE_URL = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/"
+    "World_Imagery/MapServer/tile/{z}/{y}/{x}"
+)
+WORLD_IMAGERY_ATTRIBUTION = (
+    "Imagery © Esri, Vantor, Earthstar Geographics, and the GIS User Community"
+)
+TILE_SIZE_PIXELS = 256
+MAX_TILE_ZOOM = 19
+TILE_CACHE_LIMIT = 256
 AIRCRAFT_SVG_PATH = Path(__file__).resolve().parent / "aircraft_svgs"
 AIRCRAFT_MODELS = (
     "737-max-8",
@@ -104,7 +120,6 @@ AIRCRAFT_MODELS = (
     "a350-900",
     "a380",
     "atr72-600",
-    "concorde",
     "crj900",
     "e195-e2",
 )
@@ -143,10 +158,11 @@ AIRLINE_CALLSIGN_LIVERIES: dict[str, str] = {
     "WZZ": "wizz-air",
     "QFA": "qantas",
     "QTR": "qatar-airways",
-    "PGT": "pegasus",
+    "VLG": "vueling",
     "RYR": "ryanair",
     "TAM": "latam",
     "TKJ": "ajet",
+    "VLG": "vueling",
 }
 
 
@@ -199,6 +215,7 @@ class FlightItems:
 class FlightMap(QGraphicsView):
     aircraftSelected = Signal(str)
     coordinateChanged = Signal(float, float)
+    basemapStatusChanged = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -216,6 +233,18 @@ class FlightMap(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._flight_items: dict[str, FlightItems] = {}
         self._svg_renderers: dict[Path, QSvgRenderer] = {}
+        self._vector_basemap_items: list[QGraphicsItem] = []
+        self._satellite_mode = False
+        self._tile_group = QGraphicsItemGroup()
+        self._tile_group.setZValue(-10)
+        self.map_scene.addItem(self._tile_group)
+        self._tile_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
+        self._tile_items: dict[tuple[int, int, int], QGraphicsPixmapItem] = {}
+        self._tile_requests: dict[QNetworkReply, tuple[int, int, int]] = {}
+        self._desired_tiles: set[tuple[int, int, int]] = set()
+        self._tile_errors: dict[tuple[int, int, int], str] = {}
+        self._network = QNetworkAccessManager(self)
+        self._tile_status = "Mapa cartogràfic local"
         self._selected_aircraft: str | None = None
         self.load_basemap()
         self.map_scene.setSceneRect(
@@ -295,6 +324,7 @@ class FlightMap(QGraphicsView):
                 QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
                 False,
             )
+            self._vector_basemap_items.append(country_item)
 
             label_rank = properties.get("LABELRANK", 99)
             label_x = properties.get("LABEL_X")
@@ -316,6 +346,7 @@ class FlightMap(QGraphicsView):
                 label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
                 
                 self.map_scene.addItem(label)
+                self._vector_basemap_items.append(label)
 
         graticule = QPainterPath()
         for longitude in range(-180, 181, 10):
@@ -327,6 +358,189 @@ class FlightMap(QGraphicsView):
         grid_item = self.map_scene.addPath(graticule, QPen(QColor("#9db9c5"), 0))
         grid_item.setZValue(-1)
         grid_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._vector_basemap_items.append(grid_item)
+
+    def set_basemap(self, basemap: str) -> None:
+        satellite_mode = basemap == "satellite"
+        if basemap not in {"vector", "satellite"}:
+            raise ValueError(f"Capa de mapa no reconeguda: {basemap}")
+        if satellite_mode == self._satellite_mode:
+            return
+
+        if satellite_mode:
+            self._tile_errors.clear()
+        self._satellite_mode = satellite_mode
+        for item in self._vector_basemap_items:
+            item.setVisible(not satellite_mode)
+        self._tile_group.setVisible(satellite_mode)
+        if satellite_mode:
+            self._refresh_satellite_tiles()
+        else:
+            self._tile_status = "Mapa cartogràfic local"
+            self.basemapStatusChanged.emit(self._tile_status)
+
+    def _refresh_satellite_tiles(self) -> None:
+        if (
+            not self._satellite_mode
+            or not self.viewport().width()
+            or not self.viewport().height()
+        ):
+            return
+
+        visible_rect = self.mapToScene(self.viewport().rect()).boundingRect()
+        scale = max(abs(self.transform().m11()), 1e-12)
+        zoom = min(
+            MAX_TILE_ZOOM,
+            max(
+                0,
+                round(
+                    math.log2(
+                        2 * WORLD_HALF_WIDTH * scale / TILE_SIZE_PIXELS
+                    )
+                ),
+            ),
+        )
+        tile_count = 1 << zoom
+        tile_size = 2 * WORLD_HALF_WIDTH / tile_count
+        min_x = max(
+            0,
+            math.floor((visible_rect.left() + WORLD_HALF_WIDTH) / tile_size) - 1,
+        )
+        max_x = min(
+            tile_count - 1,
+            math.floor((visible_rect.right() + WORLD_HALF_WIDTH) / tile_size) + 1,
+        )
+        min_y = max(
+            0,
+            math.floor((visible_rect.top() + WORLD_HALF_HEIGHT) / tile_size) - 1,
+        )
+        max_y = min(
+            tile_count - 1,
+            math.floor((visible_rect.bottom() + WORLD_HALF_HEIGHT) / tile_size) + 1,
+        )
+
+        desired_tiles = {
+            (zoom, tile_x, tile_y)
+            for tile_x in range(min_x, max_x + 1)
+            for tile_y in range(min_y, max_y + 1)
+        }
+        self._desired_tiles = desired_tiles
+
+        for key in self._tile_items.keys() - desired_tiles:
+            self._tile_group.removeFromGroup(self._tile_items.pop(key))
+
+        for key in desired_tiles:
+            if key in self._tile_items:
+                continue
+            pixmap = self._tile_cache.get(key)
+            if pixmap is not None:
+                self._tile_cache.move_to_end(key)
+                self._add_tile_item(key, pixmap)
+            elif (
+                key not in self._tile_requests.values()
+                and key not in self._tile_errors
+            ):
+                self._request_tile(key)
+        self._update_tile_status()
+
+    def _request_tile(self, key: tuple[int, int, int]) -> None:
+        zoom, tile_x, tile_y = key
+        url = WORLD_IMAGERY_TILE_URL.format(z=zoom, x=tile_x, y=tile_y)
+        request = QNetworkRequest(QUrl(url))
+        request.setHeader(
+            QNetworkRequest.KnownHeaders.UserAgentHeader,
+            "ASTERIX-Decoder-ATM-Validation/1.0",
+        )
+        reply = self._network.get(request)
+        self._tile_requests[reply] = key
+        reply.finished.connect(lambda reply=reply: self._finish_tile_request(reply))
+
+    def _update_tile_status(self) -> None:
+        if not self._satellite_mode:
+            return
+        errors = [
+            error
+            for key, error in self._tile_errors.items()
+            if key in self._desired_tiles
+        ]
+        if errors:
+            self._tile_status = (
+                f"{WORLD_IMAGERY_ATTRIBUTION} · No s'han pogut carregar "
+                f"alguns tiles: {errors[0]}"
+            )
+        elif any(key not in self._tile_cache for key in self._desired_tiles):
+            self._tile_status = (
+                f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
+            )
+        else:
+            self._tile_status = WORLD_IMAGERY_ATTRIBUTION
+        self.basemapStatusChanged.emit(self._tile_status)
+
+    def _finish_tile_request(self, reply: QNetworkReply) -> None:
+        key = self._tile_requests.pop(reply, None)
+        if key is None:
+            reply.deleteLater()
+            return
+
+        status = reply.attribute(
+            QNetworkRequest.Attribute.HttpStatusCodeAttribute
+        )
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            self._tile_errors[key] = (
+                f"HTTP {status}" if status else reply.errorString()
+            )
+            self._update_tile_status()
+            reply.deleteLater()
+            return
+
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(reply.readAll()):
+            self._tile_errors[key] = "el proveïdor ha retornat una imatge no vàlida"
+            self._update_tile_status()
+            reply.deleteLater()
+            return
+
+        self._tile_errors.pop(key, None)
+        self._tile_cache[key] = pixmap
+        self._tile_cache.move_to_end(key)
+        while len(self._tile_cache) > TILE_CACHE_LIMIT:
+            self._tile_cache.popitem(last=False)
+        if self._satellite_mode and key in self._desired_tiles:
+            self._add_tile_item(key, pixmap)
+        self._update_tile_status()
+        reply.deleteLater()
+
+    def _add_tile_item(
+        self,
+        key: tuple[int, int, int],
+        pixmap: QPixmap,
+    ) -> None:
+        zoom, tile_x, tile_y = key
+        tile_size = 2 * WORLD_HALF_WIDTH / (1 << zoom)
+        tile_item = QGraphicsPixmapItem(pixmap)
+        tile_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        tile_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        tile_item.setTransform(
+            QTransform.fromScale(
+                tile_size / pixmap.width(),
+                tile_size / pixmap.height(),
+            )
+        )
+        tile_item.setPos(
+            -WORLD_HALF_WIDTH + tile_x * tile_size,
+            -WORLD_HALF_HEIGHT + tile_y * tile_size,
+        )
+        self._tile_group.addToGroup(tile_item)
+        self._tile_items[key] = tile_item
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "_satellite_mode"):
+            self._refresh_satellite_tiles()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        self._refresh_satellite_tiles()
 
     @staticmethod
     def _current_position(flight: Flight, history: list[TrackPoint]) -> TrackPoint:
@@ -367,7 +581,8 @@ class FlightMap(QGraphicsView):
         icon_bounds = aircraft_icon.boundingRect()
         if icon_bounds.isEmpty():
             raise ValueError(f"La icona d'avió no té dimensions vàlides: {svg_path}")
-        icon_scale = 26 / icon_bounds.height()
+        # Mida de l'avió
+        icon_scale = 55 / icon_bounds.height()
         aircraft_icon.setScale(icon_scale)
         aircraft_icon.setTransformOriginPoint(icon_bounds.center())
         aircraft_icon.setPos(
@@ -509,6 +724,7 @@ class FlightMap(QGraphicsView):
             south_east = self.project(15, 34)
             rect = QRectF(north_west, south_east).normalized()
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self._refresh_satellite_tiles()
 
     def zoom_in(self) -> None:
         self._zoom(1.25)
@@ -521,6 +737,7 @@ class FlightMap(QGraphicsView):
         if (factor > 1 and current_scale >= 0.05) or (factor < 1 and current_scale <= 0.000002):
             return
         self.scale(factor, factor)
+        self._refresh_satellite_tiles()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -566,6 +783,7 @@ class FlightWindow(QMainWindow):
         self.playback_points: dict[str, list[tuple[int, TrackPoint]]] = {}
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
+        self.simulation_end_frame: int | None = None
         self.simulation_duration_seconds = 14_400
         self.playback_speed_options = (
             ("1x", 1),
@@ -640,9 +858,20 @@ class FlightWindow(QMainWindow):
         self.map_view = FlightMap()
         self.map_view.aircraftSelected.connect(self.select_list_flight)
         self.map_view.coordinateChanged.connect(self.show_coordinates)
+        self.basemap_status_label = QLabel("Mapa cartogràfic local")
+        self.basemap_status_label.setStyleSheet("font-size: 10px;")
+        self.basemap_status_label.setWordWrap(True)
+        self.map_view.basemapStatusChanged.connect(self.basemap_status_label.setText)
         map_panel = QWidget()
         map_layout = QVBoxLayout(map_panel)
         controls = QHBoxLayout()
+        controls.addWidget(QLabel("Mapa:"))
+        self.basemap_combo = QComboBox()
+        self.basemap_combo.addItem("Cartogràfic", "vector")
+        self.basemap_combo.addItem("Satèl·lit", "satellite")
+        self.basemap_combo.currentIndexChanged.connect(self.change_basemap)
+        self.basemap_combo.setCurrentIndex(1)
+        controls.addWidget(self.basemap_combo)
         zoom_in = QPushButton("Apropa")
         zoom_in.clicked.connect(self.map_view.zoom_in)
         controls.addWidget(zoom_in)
@@ -655,6 +884,7 @@ class FlightWindow(QMainWindow):
         controls.addStretch(1)
         map_layout.addLayout(controls)
         map_layout.addWidget(self.map_view, 1)
+        map_layout.addWidget(self.basemap_status_label)
 
         playback_controls = QHBoxLayout()
         self.previous_frame_button = QPushButton("<<")
@@ -696,6 +926,11 @@ class FlightWindow(QMainWindow):
         self.setCentralWidget(central_widget)
 
         self.set_flights([])
+
+    def change_basemap(self, index: int) -> None:
+        basemap = self.basemap_combo.itemData(index)
+        if isinstance(basemap, str):
+            self.map_view.set_basemap(basemap)
 
     def choose_file(self) -> None:
         file_name, _ = QFileDialog.getOpenFileName(
@@ -782,6 +1017,12 @@ class FlightWindow(QMainWindow):
             frame_count += untimed_count
             self.timeline_timestamps.extend([None] * untimed_count)
 
+        self.simulation_end_frame = None
+        if frame_count:
+            self.simulation_end_frame = frame_count
+            self.timeline_timestamps.append(None)
+            frame_count += 1
+
         self.current_frame = 0
         max_frame = max(frame_count - 1, 0)
         self.timeline_slider.blockSignals(True)
@@ -862,6 +1103,9 @@ class FlightWindow(QMainWindow):
     def update_timeline_label(self) -> None:
         if not self.timeline_timestamps:
             self.timeline_label.setText("Sense dades de reproducció")
+            return
+        if self.current_frame == self.simulation_end_frame:
+            self.timeline_label.setText("Fi de simulació")
             return
         timestamp = (
             self.timeline_timestamps[self.current_frame]
