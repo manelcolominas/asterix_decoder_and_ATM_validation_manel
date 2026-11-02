@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 import json
 import math
 import sys
@@ -8,7 +9,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -582,7 +583,7 @@ class FlightMap(QGraphicsView):
         if icon_bounds.isEmpty():
             raise ValueError(f"La icona d'avió no té dimensions vàlides: {svg_path}")
         # Mida de l'avió
-        icon_scale = 55 / icon_bounds.height()
+        icon_scale = 45 / icon_bounds.height()
         aircraft_icon.setScale(icon_scale)
         aircraft_icon.setTransformOriginPoint(icon_bounds.center())
         aircraft_icon.setPos(
@@ -657,10 +658,25 @@ class FlightMap(QGraphicsView):
                 )
                 self._flight_items[track_id] = items
             elif items.history_signature != signature:
-                path = QPainterPath()
-                path.moveTo(self.project(history[0].longitude, history[0].latitude))
-                for point in history[1:]:
-                    path.lineTo(self.project(point.longitude, point.latitude))
+                if (
+                    playback
+                    and len(signature) > len(items.history_signature)
+                    and signature[: len(items.history_signature)]
+                    == items.history_signature
+                ):
+                    path = items.trail.path()
+                    new_points = history[len(items.history_signature) :]
+                    for point in new_points:
+                        path.lineTo(self.project(point.longitude, point.latitude))
+                else:
+                    path = QPainterPath()
+                    path.moveTo(
+                        self.project(history[0].longitude, history[0].latitude)
+                    )
+                    for point in history[1:]:
+                        path.lineTo(
+                            self.project(point.longitude, point.latitude)
+                        )
                 items.trail.setPath(path)
                 items.history_signature = signature
             self.update_flight_items(items, flight, history, playback)
@@ -680,6 +696,23 @@ class FlightMap(QGraphicsView):
             items.marker.setPen(
                 QPen(QColor("#facc15") if selected else QColor("#ffffff"), 3 if selected else 1.5)
             )
+
+    def update_playback_positions(
+        self,
+        positions: dict[str, tuple[TrackPoint, float | None]],
+    ) -> None:
+        for track_id, (point, heading) in positions.items():
+            items = self._flight_items.get(track_id)
+            if items is None or not items.marker_group.isVisible():
+                continue
+            items.marker_group.setPos(self.project(point.longitude, point.latitude))
+            if heading is not None:
+                items.aircraft_icon.setRotation(heading)
+            details = [items.label.text()]
+            if point.altitude is not None:
+                details.append(f"Altitud: {round(point.altitude)} ft")
+            details.append(f"{point.latitude:.5f}°, {point.longitude:.5f}°")
+            items.marker_group.setToolTip("\n".join(details))
 
     def fit_to_flights(
         self,
@@ -781,8 +814,13 @@ class FlightWindow(QMainWindow):
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
         self.flight_by_id: dict[str, tuple[Flight, list[TrackPoint]]] = {}
         self.playback_points: dict[str, list[tuple[int, TrackPoint]]] = {}
+        self.playback_frame_indices: dict[str, list[int]] = {}
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
+        self.playback_position = 0.0
+        self.playback_start_position = 0.0
+        self.playback_speed = 1
+        self.playback_clock = QElapsedTimer()
         self.simulation_end_frame: int | None = None
         self.simulation_duration_seconds = 14_400
         self.playback_speed_options = (
@@ -798,7 +836,8 @@ class FlightWindow(QMainWindow):
         self.next_frame_step_index = 0
         self.total_flights = 0
         self.playback_timer = QTimer(self)
-        self.playback_timer.setInterval(250)
+        self.playback_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.playback_timer.setInterval(16)
         self.playback_timer.timeout.connect(self.advance_frame)
 
         central_widget = QWidget()
@@ -1017,6 +1056,10 @@ class FlightWindow(QMainWindow):
             frame_count += untimed_count
             self.timeline_timestamps.extend([None] * untimed_count)
 
+        self.playback_frame_indices = {
+            track_id: [frame for frame, _ in points]
+            for track_id, points in self.playback_points.items()
+        }
         self.simulation_end_frame = None
         if frame_count:
             self.simulation_end_frame = frame_count
@@ -1024,6 +1067,8 @@ class FlightWindow(QMainWindow):
             frame_count += 1
 
         self.current_frame = 0
+        self.playback_position = 0.0
+        self.playback_start_position = 0.0
         max_frame = max(frame_count - 1, 0)
         self.timeline_slider.blockSignals(True)
         self.timeline_slider.setRange(0, max_frame)
@@ -1076,12 +1121,14 @@ class FlightWindow(QMainWindow):
         visible_flights: list[tuple[Flight, list[TrackPoint]]] = []
         for flight, _ in self.flights_with_history:
             points = self.playback_points.get(flight.track_id, [])
+            frame_indices = self.playback_frame_indices.get(flight.track_id, [])
             is_active = bool(
                 points
                 and points[0][0] <= self.current_frame <= points[-1][0]
             )
+            point_count = bisect_right(frame_indices, self.current_frame)
             visible_points = (
-                [point for frame, point in points if frame <= self.current_frame]
+                [point for _, point in points[:point_count]]
                 if is_active
                 else []
             )
@@ -1098,7 +1145,57 @@ class FlightWindow(QMainWindow):
                 for point in points
             ]
             self.map_view.fit_to_flights(selected_ids, history_points)
+        self.update_playback_markers()
         self.update_timeline_label()
+
+    def update_playback_markers(self) -> None:
+        positions: dict[str, tuple[TrackPoint, float | None]] = {}
+        for track_id, points in self.playback_points.items():
+            frame_indices = self.playback_frame_indices[track_id]
+            point_index = bisect_right(frame_indices, self.playback_position)
+            if point_index == 0:
+                continue
+
+            previous_frame, previous = points[point_index - 1]
+            heading = None
+            if point_index < len(points):
+                next_frame, following = points[point_index]
+                if next_frame > previous_frame:
+                    fraction = (self.playback_position - previous_frame) / (
+                        next_frame - previous_frame
+                    )
+                    point = TrackPoint(
+                        timestamp=(
+                            previous.timestamp
+                            + fraction * (following.timestamp - previous.timestamp)
+                            if previous.timestamp is not None
+                            and following.timestamp is not None
+                            else previous.timestamp
+                        ),
+                        latitude=previous.latitude
+                        + fraction * (following.latitude - previous.latitude),
+                        longitude=previous.longitude
+                        + fraction * (following.longitude - previous.longitude),
+                        altitude=(
+                            previous.altitude
+                            + fraction * (following.altitude - previous.altitude)
+                            if previous.altitude is not None
+                            and following.altitude is not None
+                            else previous.altitude
+                        ),
+                    )
+                    heading = track_heading([previous, following])
+                else:
+                    point = previous
+            else:
+                point = previous
+
+            if heading is None and point_index > 1:
+                heading = track_heading(
+                    [points[point_index - 2][1], previous]
+                )
+            positions[track_id] = (point, heading)
+        self.map_view.update_playback_positions(positions)
 
     def update_timeline_label(self) -> None:
         if not self.timeline_timestamps:
@@ -1127,6 +1224,7 @@ class FlightWindow(QMainWindow):
 
     def set_playback_frame(self, frame: int) -> None:
         self.current_frame = frame
+        self.playback_position = float(frame)
         self.render_playback_frame()
 
     def update_playback_controls(self) -> None:
@@ -1141,35 +1239,65 @@ class FlightWindow(QMainWindow):
         self.play_button.setText("Pausa" if is_playing else "Play")
 
     def set_playback_speed(self, index: int) -> None:
-        speed = self.playback_speed_options[index][1]
-        frame_transitions = max(len(self.timeline_timestamps) - 1, 1)
-        interval_ms = (
-            self.simulation_duration_seconds
-            * 1000
-            / (speed * frame_transitions)
-        )
-        self.playback_timer.setInterval(max(1, round(interval_ms)))
+        was_playing = self.playback_timer.isActive()
+        if was_playing:
+            self._update_playback_position()
+        self.playback_speed = self.playback_speed_options[index][1]
+        if was_playing and self.playback_timer.isActive():
+            self.playback_start_position = self.playback_position
+            self.playback_clock.restart()
 
     def toggle_playback(self) -> None:
         if not self.timeline_timestamps:
             return
         if self.playback_timer.isActive():
+            self._update_playback_position()
             self.playback_timer.stop()
             self.update_playback_controls()
             return
         if self.current_frame >= self.timeline_slider.maximum():
+            self.playback_position = 0.0
+            self.current_frame = 0
+            self.timeline_slider.blockSignals(True)
             self.timeline_slider.setValue(0)
+            self.timeline_slider.blockSignals(False)
+            self.render_playback_frame()
+        self.playback_start_position = self.playback_position
+        self.playback_clock.start()
         self.playback_timer.start()
         self.update_playback_controls()
 
     def advance_frame(self) -> None:
-        if self.current_frame >= self.timeline_slider.maximum():
+        self._update_playback_position()
+
+    def _update_playback_position(self) -> None:
+        max_frame = self.timeline_slider.maximum()
+        duration_ms = self.simulation_duration_seconds * 1000 / self.playback_speed
+        elapsed_ms = self.playback_clock.elapsed()
+        self.playback_position = min(
+            max_frame,
+            self.playback_start_position
+            + elapsed_ms * max_frame / duration_ms,
+        )
+        frame = int(self.playback_position)
+        frame_changed = frame != self.current_frame
+        self.current_frame = frame
+        if frame_changed:
+            self.timeline_slider.blockSignals(True)
+            self.timeline_slider.setValue(frame)
+            self.timeline_slider.blockSignals(False)
+            self.render_playback_frame()
+        else:
+            self.update_playback_markers()
+        if self.playback_position >= max_frame:
             self.playback_timer.stop()
-            self.update_playback_controls()
-            return
-        self.timeline_slider.setValue(self.current_frame + 1)
-        if self.current_frame >= self.timeline_slider.maximum():
-            self.playback_timer.stop()
+            self.playback_position = float(max_frame)
+            self.current_frame = max_frame
+            self.timeline_slider.blockSignals(True)
+            self.timeline_slider.setValue(max_frame)
+            self.timeline_slider.blockSignals(False)
+            if not frame_changed:
+                self.render_playback_frame()
             self.update_playback_controls()
 
     def step_backward(self) -> None:
