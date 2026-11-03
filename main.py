@@ -404,8 +404,12 @@ def run_app():
     return asterix_messages
 
 
-def run_pipeline(binary_file_path: Path) -> list[AsterixMessage]:
+def run_pipeline(
+    binary_file_path: Path, filter_to_region: bool = False
+) -> list[AsterixMessage]:
     data = read_asterix_messages_bytes(binary_file_path)
+    if filter_to_region:
+        return decode_asterix_messages_in_region(data)
     asterix_messages = decode_asterix_messages(data)
     return asterix_messages
 
@@ -566,6 +570,32 @@ def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
             gc.enable()
 
 
+def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        messages: list[AsterixMessage] = []
+        aircraft_in_region: set[str] = set()
+        offset = 0
+        data_len = len(data)
+
+        while offset < data_len:
+            end = offset + ((data[offset + 1] << 8) | data[offset + 2])
+            category_value = data[offset]
+            if category_value in CATEGORY_VALUES:
+                message = decode_asterix_message(
+                    data, offset, end, aircraft_in_region
+                )
+                if message.records:
+                    messages.append(message)
+            offset = end
+
+        return messages
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
 def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[bytes]:
     # Splits the file into contiguous chunks of roughly chunk_size bytes, always
     # cut at message boundaries. Sending a few big bytes objects to the workers is
@@ -617,7 +647,12 @@ def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
 
 
-def decode_asterix_message(data: bytes, start: int = 0, end: int | None = None) -> AsterixMessage:
+def decode_asterix_message(
+    data: bytes,
+    start: int = 0,
+    end: int | None = None,
+    aircraft_in_region: set[str] | None = None,
+) -> AsterixMessage:
     # Decodes the message that starts at data[start]. Working with offsets into
     # the original buffer avoids copying every message and its payload.
     length = (data[start + 1] << 8) | data[start + 2]
@@ -625,7 +660,9 @@ def decode_asterix_message(data: bytes, start: int = 0, end: int | None = None) 
         end = start + length
 
     category = CategoryMessage(data[start])
-    records = decode_records_message(category, data, start + 3, end)
+    records = decode_records_message(
+        category, data, start + 3, end, aircraft_in_region
+    )
 
     return AsterixMessage(category, length, records)
 
@@ -703,7 +740,13 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
     return tuple(table)
 
 
-def decode_records_message(category: CategoryMessage, data: bytes, offset: int = 0, end: int | None = None) -> list[DataRecord]:
+def decode_records_message(
+    category: CategoryMessage,
+    data: bytes,
+    offset: int = 0,
+    end: int | None = None,
+    aircraft_in_region: set[str] | None = None,
+) -> list[DataRecord]:
     if end is None:
         end = len(data)
 
@@ -727,19 +770,64 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
             if not fspec_octet & 1:
                 break
 
-        fields: list[DataField] = []
+        item_offsets: list[tuple[tuple, int, int]] = []
         for entry in present:
-            _, field_type, fixed_length, end_fn, end_param, decode_fn = entry
+            _, _, fixed_length, end_fn, end_param, _ = entry
             if fixed_length is not None:
                 item_end = offset + fixed_length
             else:
                 item_end = end_fn(data, offset, end_param)
-
-            if decode_fn is not None:
-                item = decode_fn(data[offset:item_end])
-                fields.append(DataField(item, field_type))
-
+            item_offsets.append((entry, offset, item_end))
             offset = item_end
+
+        if aircraft_in_region is None:
+            fields: list[DataField] = []
+            for entry, item_start, item_end in item_offsets:
+                _, field_type, _, _, _, decode_fn = entry
+                if decode_fn is not None:
+                    item = decode_fn(data[item_start:item_end])
+                    fields.append(DataField(item, field_type))
+            records.append(DataRecord(fspec, fields))
+            continue
+
+        identity_items: dict[DataItemType, DataItem] = {}
+        identity_types = (
+            CAT021_REGION_IDENTITY_ITEMS
+            if category == CategoryMessage.CAT021
+            else CAT048_REGION_IDENTITY_ITEMS
+        )
+        for entry, item_start, item_end in item_offsets:
+            item_type, _, _, _, _, decode_fn = entry
+            if item_type in identity_types and decode_fn is not None:
+                identity_items[item_type] = decode_fn(data[item_start:item_end])
+
+        aircraft_id = _region_aircraft_id(category, identity_items)
+        if category == CategoryMessage.CAT021 and aircraft_id is not None:
+            position = identity_items.get(DataItemType.I021_131)
+            if position is not None:
+                values = {field.name: field.content for field in position.content}
+                latitude = values.get("LATITUDE")
+                longitude = values.get("LONGITUDE")
+                if isinstance(latitude, (int, float)) and isinstance(
+                    longitude, (int, float)
+                ):
+                    if is_inside_region(latitude, longitude):
+                        aircraft_in_region.add(aircraft_id)
+                    else:
+                        aircraft_in_region.discard(aircraft_id)
+
+        if aircraft_id not in aircraft_in_region:
+            continue
+
+        fields = []
+        for entry, item_start, item_end in item_offsets:
+            item_type, field_type, _, _, _, decode_fn = entry
+            if decode_fn is None:
+                continue
+            item = identity_items.get(item_type)
+            if item is None:
+                item = decode_fn(data[item_start:item_end])
+            fields.append(DataField(item, field_type))
 
         records.append(DataRecord(fspec, fields))
 
@@ -1731,6 +1819,64 @@ def get_item_values(record: DataRecord, item_type: str) -> dict[str, Any] | None
         if field.item.item_type.value == item_type:
             return {subfield.name: subfield.content for subfield in field.item.content}
     return None
+
+
+def is_inside_region(latitude: float, longitude: float) -> bool:
+    return 40.9 < latitude < 41.7 and 1.5 < longitude < 2.6
+
+
+CAT021_REGION_IDENTITY_ITEMS = frozenset(
+    {
+        DataItemType.I021_080,
+        DataItemType.I021_131,
+        DataItemType.I021_170,
+    }
+)
+CAT048_REGION_IDENTITY_ITEMS = frozenset(
+    {DataItemType.I048_220, DataItemType.I048_240}
+)
+
+
+def _region_aircraft_id(
+    category: CategoryMessage,
+    items: dict[DataItemType, DataItem],
+) -> str | None:
+    if category == CategoryMessage.CAT021:
+        address_item = items.get(DataItemType.I021_080)
+        address_name = "TARGET ADDRESS"
+        callsign_item = items.get(DataItemType.I021_170)
+        callsign_name = "TARGET IDENTIFICATION"
+    else:
+        address_item = items.get(DataItemType.I048_220)
+        address_name = "AIRCRAFT ADDRESS"
+        callsign_item = items.get(DataItemType.I048_240)
+        callsign_name = "AIRCRAFT IDENTIFICATION"
+
+    address = (
+        next(
+            (field.content for field in address_item.content if field.name == address_name),
+            None,
+        )
+        if address_item is not None
+        else None
+    )
+    if isinstance(address, int):
+        return f"icao:{address:06X}"
+    if isinstance(address, str) and address:
+        return f"icao:{address.upper()}"
+
+    callsign = (
+        next(
+            (field.content for field in callsign_item.content if field.name == callsign_name),
+            None,
+        )
+        if callsign_item is not None
+        else None
+    )
+    if isinstance(callsign, str) and callsign.strip():
+        return f"callsign:{callsign.strip().upper()}"
+    return None
+
 
 def calculate_qnh_corrected_altitude(category: CategoryMessage,record: DataRecord) -> float | None:
     if category == CategoryMessage.CAT021:

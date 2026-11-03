@@ -96,9 +96,10 @@ class AsterixDecodeWorker(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, file_paths: list[Path]) -> None:
+    def __init__(self, file_paths: list[Path], filter_to_region: bool) -> None:
         super().__init__()
         self.file_paths = file_paths
+        self.filter_to_region = filter_to_region
 
     @Slot()
     def run(self) -> None:
@@ -106,7 +107,9 @@ class AsterixDecodeWorker(QObject):
             messages: list[AsterixMessage] = []
             for file_path in self.file_paths:
                 try:
-                    messages.extend(run_pipeline(file_path))
+                    messages.extend(
+                        run_pipeline(file_path, self.filter_to_region)
+                    )
                 except Exception as error:
                     raise RuntimeError(
                         f"No s'ha pogut descodificar {file_path.name}: {error}"
@@ -936,6 +939,7 @@ class FlightWindow(QMainWindow):
         self.asterix_messages: list[AsterixMessage] = []
         self.asterix_columns: list[tuple[CategoryMessage, DataItemType, str]] = []
         self._selected_file_names: list[str] = []
+        self._filter_to_region = False
         self._decode_thread: QThread | None = None
         self._decode_worker: AsterixDecodeWorker | None = None
         self._csv_thread: QThread | None = None
@@ -1122,6 +1126,28 @@ class FlightWindow(QMainWindow):
         if not file_names:
             return
 
+        question = QMessageBox(self)
+        question.setIcon(QMessageBox.Icon.Question)
+        question.setWindowTitle("Opcions de descodificació")
+        question.setText(
+            "Vols descodificar tots els missatges ASTERIX o només els dels "
+            "avions mentre són dins la regió desitjada (40,9°–41,7° N, "
+            "1,5°–2,6° E)? Els missatges se saltaran quan surtin de la regió "
+            "i es reprendran quan hi tornin a entrar."
+        )
+        all_messages_button = question.addButton(
+            "Tots els missatges", QMessageBox.ButtonRole.YesRole
+        )
+        region_button = question.addButton(
+            "Només avions dins la regió", QMessageBox.ButtonRole.NoRole
+        )
+        question.addButton("Cancel·la", QMessageBox.ButtonRole.RejectRole)
+        question.exec()
+        if question.clickedButton() not in (all_messages_button, region_button):
+            return
+        filter_to_region = question.clickedButton() is region_button
+        self._filter_to_region = filter_to_region
+
         file_paths = [Path(file_name) for file_name in file_names]
         self._selected_file_names = [path.name for path in file_paths]
         self.selected_file_label.setText(
@@ -1133,11 +1159,16 @@ class FlightWindow(QMainWindow):
         self.show_messages_button.setEnabled(False)
         self.export_csv_button.setEnabled(False)
         self.set_flights([])
-        self.position_count.setText("Descodificant missatges ASTERIX...")
+        if self._filter_to_region:
+            self.position_count.setText(
+                "Descodificant missatges ASTERIX de la regió..."
+            )
+        else:
+            self.position_count.setText("Descodificant missatges ASTERIX...")
         self.choose_file_button.setEnabled(False)
 
         thread = QThread(self)
-        worker = AsterixDecodeWorker(file_paths)
+        worker = AsterixDecodeWorker(file_paths, filter_to_region)
         worker.moveToThread(thread)
         worker.succeeded.connect(self._on_decode_success)
         worker.failed.connect(self._on_decode_failure)
@@ -1168,9 +1199,15 @@ class FlightWindow(QMainWindow):
             f"Vols amb posició: {len(self.flights_with_history)}"
         )
         if not messages:
-            self.position_count.setText(
-                "No s'han trobat missatges ASTERIX als fitxers seleccionats."
-            )
+            if self._filter_to_region:
+                self.position_count.setText(
+                    "No s'han trobat avions amb missatges dins la regió "
+                    "desitjada als fitxers seleccionats."
+                )
+            else:
+                self.position_count.setText(
+                    "No s'han trobat missatges ASTERIX als fitxers seleccionats."
+                )
 
     @Slot(str)
     def _on_decode_failure(self, error: str) -> None:
