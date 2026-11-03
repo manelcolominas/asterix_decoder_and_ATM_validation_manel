@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QObject,
     QPointF,
     QRectF,
+    QSettings,
     Qt,
     QTimer,
     QThread,
@@ -24,14 +25,19 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QBrush,
+    QCloseEvent,
     QColor,
+    QDragEnterEvent,
+    QDropEvent,
     QFont,
+    QKeySequence,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPixmap,
     QPen,
     QResizeEvent,
+    QShortcut,
     QTransform,
     QWheelEvent,
 )
@@ -40,6 +46,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -54,12 +61,15 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSlider,
+    QSplitter,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -207,6 +217,13 @@ def valid_history(flight: Flight) -> list[TrackPoint]:
 
 def flight_label(flight: Flight) -> str:
     return f"{flight.callsign or 'Sense indicatiu'} · {flight.track_id}"
+
+
+def format_utc(timestamp: float) -> str:
+    seconds = int(timestamp) % 86_400
+    hours, remainder = divmod(seconds, 3_600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d} UTC"
 
 
 def flight_color(index: int, flight_count: int) -> QColor:
@@ -369,6 +386,10 @@ class FlightMap(QGraphicsView):
             f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
         )
         self._selected_aircraft: str | None = None
+        self._labels_visible = True
+        # Les finestres pare gestionen l'arrossegament de fitxers.
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
         self.map_scene.setSceneRect(
             QRectF(
                 -WORLD_HALF_WIDTH,
@@ -602,6 +623,7 @@ class FlightMap(QGraphicsView):
         label.setBrush(QBrush(QColor("#263746")))
         label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
         label.setPos(9, -9)
+        label.setVisible(self._labels_visible)
         self.map_scene.addItem(marker_group)
 
         items = FlightItems(
@@ -704,6 +726,29 @@ class FlightMap(QGraphicsView):
             items.marker.setPen(
                 QPen(QColor("#facc15") if selected else QColor("#ffffff"), 3 if selected else 1.5)
             )
+
+    @property
+    def selected_aircraft(self) -> str | None:
+        return self._selected_aircraft
+
+    def set_labels_visible(self, visible: bool) -> None:
+        self._labels_visible = visible
+        for items in self._flight_items.values():
+            items.label.setVisible(visible)
+
+    def center_on_aircraft(self, track_id: str) -> bool:
+        items = self._flight_items.get(track_id)
+        if items is None or not items.marker_group.isVisible():
+            return False
+        # Si el zoom és massa llunyà, apropa fins a un nivell on es vegi l'entorn.
+        minimum_scale = 0.005
+        current_scale = self.transform().m11()
+        if current_scale < minimum_scale:
+            factor = minimum_scale / current_scale
+            self.scale(factor, factor)
+        self.centerOn(items.marker_group.pos())
+        self._refresh_satellite_tiles()
+        return True
 
     def update_playback_positions(
         self,
@@ -840,17 +885,17 @@ class FlightWindow(QMainWindow):
         self.simulation_end_frame: int | None = None
         self.simulation_duration_seconds = 14_400
         self.playback_speed_options = (
-            ("1x", 1),
-            ("10x", 10),
+            ("1×", 1),
+            ("10×", 10),
             ("20×", 20),
             ("90×", 90),
             ("180×", 180),
             ("360×", 360),
         )
-        self.frame_step_sizes = (1, 10, 30)
-        self.previous_frame_step_index = 0
-        self.next_frame_step_index = 0
         self.total_flights = 0
+        self._current_positions: dict[str, tuple[TrackPoint, float | None]] = {}
+        self._settings = QSettings("ASTERIX", "FlightTracker")
+        self.setAcceptDrops(True)
         self.playback_timer = QTimer(self)
         self.playback_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.playback_timer.setInterval(16)
@@ -862,56 +907,84 @@ class FlightWindow(QMainWindow):
 
         sidebar = QWidget()
         sidebar.setMinimumWidth(280)
-        sidebar.setMaximumWidth(360)
         sidebar_layout = QVBoxLayout(sidebar)
 
         title = QLabel("Seguiment de vols ASTERIX")
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         sidebar_layout.addWidget(title)
-        sidebar_layout.addWidget(
-            QLabel(
-                "Tria un o més fitxers ASTERIX per visualitzar els vols i les trajectòries."
-            )
-        )
         aircraft_note = QLabel(
-            "La companyia s'infereix de l'indicatiu quan es reconeix. "
-            "El model de l'avió és només visual: aquestes dades no l'identifiquen."
+            "Tria o arrossega fitxers ASTERIX a la finestra. La companyia "
+            "s'infereix de l'indicatiu quan es reconeix. El model de l'avió "
+            "és només visual: aquestes dades no l'identifiquen."
         )
         aircraft_note.setWordWrap(True)
         sidebar_layout.addWidget(aircraft_note)
 
-        self.choose_file_button = QPushButton("Tria fitxers per descodificar")
+        self.choose_file_button = QPushButton("Tria fitxers per descodificar…")
+        self.choose_file_button.setToolTip(
+            "Ctrl+O · També pots arrossegar fitxers a la finestra"
+        )
         self.choose_file_button.clicked.connect(self.choose_file)
         sidebar_layout.addWidget(self.choose_file_button)
         self.selected_file_label = QLabel("Cap fitxer seleccionat")
         self.selected_file_label.setWordWrap(True)
         sidebar_layout.addWidget(self.selected_file_label)
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setMaximumHeight(8)
+        self.busy_bar.hide()
+        sidebar_layout.addWidget(self.busy_bar)
         self.position_count = QLabel()
         sidebar_layout.addWidget(self.position_count)
-        sidebar_layout.addWidget(
-            QLabel(
-                "Per defecte es mostren tots els vols. Pots marcar o "
-                "desmarcar els que vulguis veure."
-            )
-        )
+
+        self.flight_filter = QLineEdit()
+        self.flight_filter.setPlaceholderText("Cerca per indicatiu o ICAO…  (Ctrl+F)")
+        self.flight_filter.setClearButtonEnabled(True)
+        self.flight_filter.setAcceptDrops(False)
+        self.flight_filter.textChanged.connect(self.apply_flight_filter)
+        sidebar_layout.addWidget(self.flight_filter)
 
         self.flight_list = QListWidget()
         self.flight_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.flight_list.setToolTip(
+            "Marca o desmarca els vols que vols veure al mapa.\n"
+            "Doble clic per centrar el mapa sobre el vol."
+        )
         self.flight_list.itemChanged.connect(self.update_map)
         self.flight_list.currentItemChanged.connect(self.select_map_flight)
+        self.flight_list.itemDoubleClicked.connect(self.center_on_list_item)
         sidebar_layout.addWidget(self.flight_list, 1)
 
-        select_all = QPushButton("Selecciona tots els vols")
-        select_all.clicked.connect(self.select_all_flights)
-        sidebar_layout.addWidget(select_all)
-        clear_selection = QPushButton("Esborra la selecció")
-        clear_selection.clicked.connect(self.clear_selection)
-        sidebar_layout.addWidget(clear_selection)
-        self.export_csv_button = QPushButton("Exporta missatges CSV")
+        selection_row = QHBoxLayout()
+        self.select_all_button = QPushButton("Marca els visibles")
+        self.select_all_button.setToolTip(
+            "Marca tots els vols de la llista (respecta el filtre de cerca)"
+        )
+        self.select_all_button.clicked.connect(self.select_all_flights)
+        selection_row.addWidget(self.select_all_button)
+        self.clear_selection_button = QPushButton("Desmarca els visibles")
+        self.clear_selection_button.setToolTip(
+            "Desmarca tots els vols de la llista (respecta el filtre de cerca)"
+        )
+        self.clear_selection_button.clicked.connect(self.clear_selection)
+        selection_row.addWidget(self.clear_selection_button)
+        sidebar_layout.addLayout(selection_row)
+
+        self.details_label = QLabel()
+        self.details_label.setWordWrap(True)
+        self.details_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.details_label.setStyleSheet(
+            "padding: 6px; border: 1px solid palette(mid); border-radius: 4px;"
+        )
+        sidebar_layout.addWidget(self.details_label)
+
+        self.export_csv_button = QPushButton("Exporta missatges CSV…")
+        self.export_csv_button.setToolTip("Ctrl+E")
         self.export_csv_button.setEnabled(False)
         self.export_csv_button.clicked.connect(self.export_csv)
         sidebar_layout.addWidget(self.export_csv_button)
-        self.show_messages_button = QPushButton("Mostrar Missatges ASTERIX")
+        self.show_messages_button = QPushButton("Mostra missatges ASTERIX")
         self.show_messages_button.setEnabled(False)
         self.show_messages_button.clicked.connect(self.show_asterix_messages)
         sidebar_layout.addWidget(self.show_messages_button)
@@ -927,33 +1000,46 @@ class FlightWindow(QMainWindow):
             f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
         )
         self.basemap_status_label.setStyleSheet("font-size: 10px;")
-        self.basemap_status_label.setWordWrap(True)
         self.map_view.basemapStatusChanged.connect(self.basemap_status_label.setText)
         map_panel = QWidget()
         map_layout = QVBoxLayout(map_panel)
         controls = QHBoxLayout()
         zoom_in = QPushButton("Apropa")
+        zoom_in.setToolTip("+")
         zoom_in.clicked.connect(self.map_view.zoom_in)
         controls.addWidget(zoom_in)
         zoom_out = QPushButton("Allunya")
+        zoom_out.setToolTip("-")
         zoom_out.clicked.connect(self.map_view.zoom_out)
         controls.addWidget(zoom_out)
         fit_map = QPushButton("Ajusta als vols")
+        fit_map.setToolTip("F")
         fit_map.clicked.connect(self.fit_map)
         controls.addWidget(fit_map)
+        self.labels_checkbox = QCheckBox("Mostra etiquetes")
+        self.labels_checkbox.setChecked(True)
+        self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
+        controls.addWidget(self.labels_checkbox)
         controls.addStretch(1)
         map_layout.addLayout(controls)
         map_layout.addWidget(self.map_view, 1)
-        map_layout.addWidget(self.basemap_status_label)
 
         playback_controls = QHBoxLayout()
-        self.previous_frame_button = QPushButton("<<")
+        self.previous_frame_button = QPushButton("«")
+        self.previous_frame_button.setToolTip(
+            "Enrere 1 punt (←) · Maj: 10 punts · Ctrl: 30 punts"
+        )
         self.previous_frame_button.clicked.connect(self.step_backward)
         playback_controls.addWidget(self.previous_frame_button)
-        self.play_button = QPushButton("Play")
+        self.play_button = QPushButton("▶ Reprodueix")
+        self.play_button.setToolTip("Espai")
+        self.play_button.setMinimumWidth(120)
         self.play_button.clicked.connect(self.toggle_playback)
         playback_controls.addWidget(self.play_button)
-        self.next_frame_button = QPushButton(">>")
+        self.next_frame_button = QPushButton("»")
+        self.next_frame_button.setToolTip(
+            "Endavant 1 punt (→) · Maj: 10 punts · Ctrl: 30 punts"
+        )
         self.next_frame_button.clicked.connect(self.step_forward)
         playback_controls.addWidget(self.next_frame_button)
         playback_controls.addWidget(QLabel("Velocitat:"))
@@ -971,33 +1057,109 @@ class FlightWindow(QMainWindow):
         self.timeline_slider.valueChanged.connect(self.set_playback_frame)
         playback_controls.addWidget(self.timeline_slider, 1)
         self.timeline_label = QLabel("Sense dades de reproducció")
+        self.timeline_label.setMinimumWidth(190)
         playback_controls.addWidget(self.timeline_label)
         map_layout.addLayout(playback_controls)
 
+        # Barra d'estat: coordenades a l'esquerra, atribució del mapa a la dreta.
         self.coordinates_label = QLabel(
-            "Projecció Mercator · Arrossega per desplaçar · "
-            "Roda del ratolí per fer zoom"
+            "Arrossega per desplaçar · Roda del ratolí per fer zoom · "
+            "Doble clic a un vol de la llista per centrar-lo"
         )
-        map_layout.addWidget(self.coordinates_label)
+        self.statusBar().addWidget(self.coordinates_label, 1)
+        self.statusBar().addPermanentWidget(self.basemap_status_label)
 
-        layout.addWidget(sidebar)
-        layout.addWidget(map_panel, 1)
-        layout.setStretch(1, 1)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(sidebar)
+        splitter.addWidget(map_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setChildrenCollapsible(False)
+        splitter.setSizes([340, 1100])
+        layout.addWidget(splitter)
         self.setCentralWidget(central_widget)
 
+        self._setup_shortcuts()
         self.set_flights([])
 
+    def _setup_shortcuts(self) -> None:
+        bindings = (
+            ("Ctrl+O", self.choose_file),
+            ("Ctrl+E", self.export_csv),
+            ("Ctrl+F", self.focus_flight_filter),
+            ("Space", self.toggle_playback),
+            ("Left", self.step_backward),
+            ("Shift+Left", self.step_backward),
+            ("Ctrl+Left", self.step_backward),
+            ("Right", self.step_forward),
+            ("Shift+Right", self.step_forward),
+            ("Ctrl+Right", self.step_forward),
+            ("+", self.map_view.zoom_in),
+            ("=", self.map_view.zoom_in),
+            ("-", self.map_view.zoom_out),
+            ("F", self.fit_map),
+        )
+        for key, slot in bindings:
+            QShortcut(QKeySequence(key), self).activated.connect(slot)
+
+    def focus_flight_filter(self) -> None:
+        self.flight_filter.setFocus()
+        self.flight_filter.selectAll()
+
+    def _is_busy(self) -> bool:
+        return self._decode_thread is not None or self._csv_thread is not None
+
+    def _set_busy(self, busy: bool) -> None:
+        self.choose_file_button.setEnabled(not busy)
+        self.busy_bar.setVisible(busy)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls() and not self._is_busy():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = [
+            url.toLocalFile()
+            for url in event.mimeData().urls()
+            if url.isLocalFile()
+        ]
+        if not paths:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        self.load_files(paths)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._is_busy():
+            QMessageBox.information(
+                self,
+                "Operació en curs",
+                "Espera que acabi la descodificació o l'exportació abans de "
+                "tancar l'aplicació.",
+            )
+            event.ignore()
+            return
+        super().closeEvent(event)
+
     def choose_file(self) -> None:
-        if self._decode_thread is not None or self._csv_thread is not None:
+        if self._is_busy():
             return
 
         file_names, _ = QFileDialog.getOpenFileNames(
             self,
             "Tria un o més fitxers ASTERIX",
-            "",
+            self._settings.value("last_dir", "", type=str),
             "Fitxers ASTERIX (*.ast);;Tots els fitxers (*)",
         )
         if not file_names:
+            return
+        self._settings.setValue("last_dir", str(Path(file_names[0]).parent))
+        self.load_files(file_names)
+
+    def load_files(self, file_names: list[str]) -> None:
+        if self._is_busy():
             return
 
         question = QMessageBox(self)
@@ -1039,7 +1201,7 @@ class FlightWindow(QMainWindow):
             )
         else:
             self.position_count.setText("Descodificant missatges ASTERIX...")
-        self.choose_file_button.setEnabled(False)
+        self._set_busy(True)
 
         thread = QThread(self)
         worker = AsterixDecodeWorker(file_paths, filter_to_region)
@@ -1096,7 +1258,7 @@ class FlightWindow(QMainWindow):
     def _on_decode_thread_finished(self) -> None:
         self._decode_thread = None
         self._decode_worker = None
-        self.choose_file_button.setEnabled(True)
+        self._set_busy(False)
 
     def show_asterix_messages(self) -> None:
         if not self.asterix_messages or not self.asterix_columns:
@@ -1117,6 +1279,7 @@ class FlightWindow(QMainWindow):
             )
         )
         table.verticalHeader().hide()
+        table.setAlternatingRowColors(True)
         table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -1142,7 +1305,7 @@ class FlightWindow(QMainWindow):
             file_path = file_path.with_suffix(".csv")
 
         self.export_csv_button.setEnabled(False)
-        self.choose_file_button.setEnabled(False)
+        self._set_busy(True)
         thread = QThread(self)
         worker = AsterixCsvWorker(
             self.asterix_messages, self.asterix_columns, file_path
@@ -1179,12 +1342,12 @@ class FlightWindow(QMainWindow):
     def _on_csv_thread_finished(self) -> None:
         self._csv_thread = None
         self._csv_worker = None
-        self.choose_file_button.setEnabled(True)
+        self._set_busy(False)
         self.export_csv_button.setEnabled(bool(self.asterix_messages))
 
     def set_flights(self, flights: list[Flight]) -> None:
         self.playback_timer.stop()
-        self.play_button.setText("Play")
+        self.play_button.setText("▶ Reprodueix")
         self.flights_with_history = [
             (flight, points)
             for flight in flights
@@ -1279,6 +1442,11 @@ class FlightWindow(QMainWindow):
                 self.flight_list.addItem(item)
         finally:
             self.flight_list.blockSignals(False)
+        self.apply_flight_filter(self.flight_filter.text())
+        has_flights = bool(self.flights_with_history)
+        self.flight_filter.setEnabled(has_flights)
+        self.select_all_button.setEnabled(has_flights)
+        self.clear_selection_button.setEnabled(has_flights)
         self.update_map(fit=True)
 
     def selected_flights(self) -> list[tuple[Flight, list[TrackPoint]]]:
@@ -1384,6 +1552,8 @@ class FlightWindow(QMainWindow):
                 )
             positions[track_id] = (point, heading)
         self.map_view.update_playback_positions(positions)
+        self._current_positions = positions
+        self.update_selection_details()
 
     def update_timeline_label(self) -> None:
         if not self.timeline_timestamps:
@@ -1413,18 +1583,21 @@ class FlightWindow(QMainWindow):
     def set_playback_frame(self, frame: int) -> None:
         self.current_frame = frame
         self.playback_position = float(frame)
+        if self.playback_timer.isActive():
+            # Si l'usuari salta mentre es reprodueix, el rellotge continua des d'aquí.
+            self.playback_start_position = self.playback_position
+            self.playback_clock.restart()
         self.render_playback_frame()
 
     def update_playback_controls(self) -> None:
         is_playing = self.playback_timer.isActive()
         has_frames = bool(self.timeline_timestamps)
-        can_seek = has_frames and not is_playing
         self.timeline_slider.setEnabled(has_frames)
-        self.previous_frame_button.setEnabled(can_seek)
-        self.next_frame_button.setEnabled(can_seek)
+        self.previous_frame_button.setEnabled(has_frames)
+        self.next_frame_button.setEnabled(has_frames)
         self.playback_speed_combo.setEnabled(has_frames)
         self.play_button.setEnabled(has_frames)
-        self.play_button.setText("Pausa" if is_playing else "Play")
+        self.play_button.setText("⏸ Pausa" if is_playing else "▶ Reprodueix")
 
     def set_playback_speed(self, index: int) -> None:
         was_playing = self.playback_timer.isActive()
@@ -1488,20 +1661,25 @@ class FlightWindow(QMainWindow):
                 self.render_playback_frame()
             self.update_playback_controls()
 
+    @staticmethod
+    def _step_size() -> int:
+        modifiers = QApplication.keyboardModifiers()
+        if bool(modifiers & Qt.KeyboardModifier.ControlModifier):
+            return 30
+        if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
+            return 10
+        return 1
+
     def step_backward(self) -> None:
-        step = self.frame_step_sizes[self.previous_frame_step_index]
-        self.previous_frame_step_index = (
-            self.previous_frame_step_index + 1
-        ) % len(self.frame_step_sizes)
-        self.timeline_slider.setValue(max(0, self.current_frame - step))
+        if not self.timeline_timestamps:
+            return
+        self.timeline_slider.setValue(max(0, self.current_frame - self._step_size()))
 
     def step_forward(self) -> None:
-        step = self.frame_step_sizes[self.next_frame_step_index]
-        self.next_frame_step_index = (
-            self.next_frame_step_index + 1
-        ) % len(self.frame_step_sizes)
+        if not self.timeline_timestamps:
+            return
         self.timeline_slider.setValue(
-            min(self.timeline_slider.maximum(), self.current_frame + step)
+            min(self.timeline_slider.maximum(), self.current_frame + self._step_size())
         )
 
     def fit_map(self) -> None:
@@ -1513,6 +1691,7 @@ class FlightWindow(QMainWindow):
     def select_map_flight(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
         track_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         self.map_view.select_aircraft(track_id)
+        self.update_selection_details()
 
     def select_list_flight(self, track_id: str) -> None:
         for index in range(self.flight_list.count()):
@@ -1527,27 +1706,76 @@ class FlightWindow(QMainWindow):
         self.coordinates_label.setText(
             f"Latitud: {abs(latitude):.4f}° {lat_direction}  ·  "
             f"Longitud: {abs(longitude):.4f}° {lon_direction}  ·  "
-            "Mercator · Arrossega per desplaçar · Roda del ratolí per fer zoom"
+            "Mercator"
         )
 
-    def select_all_flights(self) -> None:
+    def _set_visible_check_state(self, state: Qt.CheckState) -> None:
         self.flight_list.blockSignals(True)
         try:
             for index in range(self.flight_list.count()):
                 item = self.flight_list.item(index)
-                item.setCheckState(Qt.CheckState.Checked)
+                if not item.isHidden():
+                    item.setCheckState(state)
         finally:
             self.flight_list.blockSignals(False)
         self.update_map()
 
+    def select_all_flights(self) -> None:
+        self._set_visible_check_state(Qt.CheckState.Checked)
+
     def clear_selection(self) -> None:
-        self.flight_list.blockSignals(True)
-        try:
-            for index in range(self.flight_list.count()):
-                self.flight_list.item(index).setCheckState(Qt.CheckState.Unchecked)
-        finally:
-            self.flight_list.blockSignals(False)
-        self.update_map()
+        self._set_visible_check_state(Qt.CheckState.Unchecked)
+
+    def apply_flight_filter(self, text: str) -> None:
+        needle = text.strip().lower()
+        for index in range(self.flight_list.count()):
+            item = self.flight_list.item(index)
+            item.setHidden(bool(needle) and needle not in item.text().lower())
+
+    def center_on_list_item(self, item: QListWidgetItem) -> None:
+        track_id = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() != Qt.CheckState.Checked:
+            item.setCheckState(Qt.CheckState.Checked)
+        self.map_view.select_aircraft(track_id)
+        if not self.map_view.center_on_aircraft(track_id):
+            self.statusBar().showMessage(
+                "Aquest vol no és actiu en l'instant actual de la reproducció.",
+                4000,
+            )
+        self.update_selection_details()
+
+    def update_selection_details(self) -> None:
+        track_id = self.map_view.selected_aircraft
+        entry = self.flight_by_id.get(track_id) if track_id else None
+        if entry is None:
+            self.details_label.setText(
+                "Selecciona un vol (a la llista o al mapa) per veure'n el detall."
+            )
+            return
+
+        flight, points = entry
+        lines = [flight.callsign or "Sense indicatiu", flight.track_id]
+        playback_points = self.playback_points.get(track_id, [])
+        is_active = bool(
+            playback_points
+            and playback_points[0][0] <= self.current_frame <= playback_points[-1][0]
+        )
+        position = self._current_positions.get(track_id)
+        if not is_active or position is None:
+            lines.append("No actiu en l'instant actual")
+        else:
+            point = position[0]
+            lines.append(f"Posició: {point.latitude:.5f}°, {point.longitude:.5f}°")
+            if point.altitude is not None:
+                lines.append(
+                    f"Altitud: {round(point.altitude)} ft "
+                    f"(FL{round(point.altitude / 100):03d})"
+                )
+            if point.timestamp is not None:
+                lines.append(f"Hora: {format_utc(point.timestamp)}")
+        lines.append(f"Punts de trajectòria: {len(points)}")
+        self.details_label.setText("\n".join(lines))
+
 
 def main() -> int:
     app = QApplication(sys.argv)
