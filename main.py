@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import csv
 import gc
 import json
@@ -11,12 +13,6 @@ from typing import Any
 
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
-
-
-# The decoder creates tens of millions of these objects. __slots__ makes them
-# smaller and faster to create/free, and __reduce__ lets pickle (used to send
-# results back from the worker processes) rebuild them with a plain
-# constructor call instead of a per-object state dict.
 
 class AsterixMessage:
     __slots__ = ("category", "length", "records")
@@ -396,9 +392,9 @@ INTERESTING_DATA_ITEMS = {
 
 
 def run_app():
-    # binary_file_path = Path( r"inputs\asterix_radar.ast") # cat048
-    # binary_file_path = Path( r"inputs\asterix_adsb.ast") # cat021
-    binary_file_path = Path( r"inputs\asterix_combinado.ast") # cat048 + cat021
+    # binary_file_path = Path("inputs") / "asterix_radar.ast" # cat048
+    # binary_file_path = Path("inputs") / "asterix_adsb.ast" # cat021
+    binary_file_path = Path("inputs") / "asterix_combinado.ast" # cat048 + cat021
     print(f"Running pipeline for file: {binary_file_path}")
     asterix_messages = run_pipeline(binary_file_path)
     return asterix_messages
@@ -579,8 +575,13 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
         offset = 0
         data_len = len(data)
 
-        while offset < data_len:
-            end = offset + ((data[offset + 1] << 8) | data[offset + 2])
+        while offset + MIN_MESSAGE_LENGTH <= data_len:
+            length = (data[offset + 1] << 8) | data[offset + 2]
+            if length < MIN_MESSAGE_LENGTH or offset + length > data_len:
+                # Longitud invàlida o missatge truncat: no es pot confiar en
+                # el que queda, s'ignora i s'atura la lectura.
+                break
+            end = offset + length
             category_value = data[offset]
             if category_value in CATEGORY_VALUES:
                 message = decode_asterix_message(
@@ -605,9 +606,13 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
     chunk_start = 0
     offset = 0
 
-    while offset < data_len:
+    while offset + MIN_MESSAGE_LENGTH <= data_len:
 
         length = (data[offset + 1] << 8) | data[offset + 2]
+
+        if length < MIN_MESSAGE_LENGTH or offset + length > data_len:
+            # Longitud invàlida o missatge truncat: s'ignora i s'atura la lectura.
+            break
 
         offset += length
 
@@ -615,8 +620,9 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
             yield data[chunk_start:offset]
             chunk_start = offset
 
-    if chunk_start < data_len:
-        yield data[chunk_start:]
+    # Només els missatges vàlids; el que queda a partir de `offset` s'ignora.
+    if chunk_start < offset:
+        yield data[chunk_start:offset]
 
 
 def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
@@ -626,8 +632,12 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
         messages: list[AsterixMessage] = []
         offset = 0
         chunk_len = len(chunk)
-        while offset < chunk_len:
-            end = offset + ((chunk[offset + 1] << 8) | chunk[offset + 2])
+        while offset + MIN_MESSAGE_LENGTH <= chunk_len:
+            length = (chunk[offset + 1] << 8) | chunk[offset + 2]
+            if length < MIN_MESSAGE_LENGTH or offset + length > chunk_len:
+                # Longitud invàlida o missatge truncat: s'ignora i s'atura la lectura.
+                break
+            end = offset + length
             category = chunk[offset]
             if category in CATEGORY_VALUES:
                 messages.append(decode_asterix_message(chunk, offset, end))
@@ -645,6 +655,9 @@ def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
 
 
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
+
+# Capçalera d'un missatge ASTERIX: CAT (1 octet) + LEN (2 octets). LEN inclou la capçalera.
+MIN_MESSAGE_LENGTH = 3
 
 
 def decode_asterix_message(
@@ -682,6 +695,14 @@ def get_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], ...]:
     return table
 
 
+def _undefined_frn_end(data: bytes, offset: int, param: tuple[CategoryMessage, int]) -> int:
+    category, frn = param
+    raise ValueError(
+        f"{category.name}: l'FRN {frn} no té cap definició a FRN_MAPS/ITEM_SPECS; "
+        "no es pot saber la longitud del camp ni descodificar la resta del registre"
+    )
+
+
 def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], ...]:
     # table[k][octet] is the tuple of field entries announced by the k-th FSPEC
     # octet when it has that value, in FRN order. Each entry is
@@ -689,7 +710,8 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
     # - fixed_length is set for FIXED items; otherwise end_fn(data, offset, end_param)
     #   returns where the item ends.
     # - decode_fn is None for items we skip, so they are never sliced nor decoded.
-    # An FRN without a definition maps to None and makes decoding fail.
+    # An FRN without a definition maps to an entry whose end_fn raises a
+    # ValueError naming the category and the FRN (see _undefined_frn_end).
     frn_map = FRN_MAPS.get(category, {})
     item_decoders = ITEM_DECODERS.get(category, {})
 
@@ -734,7 +756,11 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
             row = []
             for pos, bit in enumerate(FSPEC_BITS[octet], start=1):
                 if bit:
-                    row.append(entries.get(k * 7 + pos))
+                    frn = k * 7 + pos
+                    entry = entries.get(frn)
+                    if entry is None:
+                        entry = (None, None, None, _undefined_frn_end, (category, frn), None)
+                    row.append(entry)
             per_octet.append(tuple(row))
         table.append(tuple(per_octet))
     return tuple(table)

@@ -65,7 +65,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fligth import Flight, TrackPoint, build_flights
+from flight import Flight, TrackPoint, build_flights
 from main import (
     AsterixMessage,
     CategoryMessage,
@@ -285,7 +285,6 @@ AIRLINE_CALLSIGN_LIVERIES: dict[str, str] = {
     "RYR": "ryanair",
     "TAM": "latam",
     "TKJ": "ajet",
-    "VLG": "vueling",
 }
 
 
