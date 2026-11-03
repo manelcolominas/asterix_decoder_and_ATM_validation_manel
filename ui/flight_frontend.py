@@ -3,6 +3,7 @@ from __future__ import annotations
 from bisect import bisect_right
 import math
 import sys
+import time
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -101,7 +102,7 @@ COLORS = [
 
 
 class AsterixDecodeWorker(QObject):
-    succeeded = Signal(object, object, object)
+    succeeded = Signal(object, object, object, float)
     failed = Signal(str)
     finished = Signal()
 
@@ -112,6 +113,7 @@ class AsterixDecodeWorker(QObject):
 
     @Slot()
     def run(self) -> None:
+        start_time = time.perf_counter()
         try:
             messages: list[AsterixMessage] = []
             for file_path in self.file_paths:
@@ -126,7 +128,8 @@ class AsterixDecodeWorker(QObject):
 
             columns = get_asterix_csv_columns(messages)
             flights = build_flights(messages)
-            self.succeeded.emit(messages, flights, columns)
+            elapsed_seconds = time.perf_counter() - start_time
+            self.succeeded.emit(messages, flights, columns, elapsed_seconds)
         except Exception as error:
             self.failed.emit(str(error))
         finally:
@@ -620,7 +623,7 @@ class FlightMap(QGraphicsView):
             -icon_bounds.center().y(),
         )
         label = QGraphicsSimpleTextItem(marker_group)
-        label.setBrush(QBrush(QColor("#EBEEF0")))
+        label.setBrush(QBrush(QColor("#FFFFFF")))
         label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
         label.setPos(9, -9)
         label.setVisible(self._labels_visible)
@@ -1217,12 +1220,13 @@ class FlightWindow(QMainWindow):
         self._decode_worker = worker
         thread.start()
 
-    @Slot(object, object, object)
+    @Slot(object, object, object, float)
     def _on_decode_success(
         self,
         messages: list[AsterixMessage],
         flights: list[Flight],
         columns: list[tuple[CategoryMessage, DataItemType, str]],
+        elapsed_seconds: float,
     ) -> None:
         self.asterix_messages = messages
         self.asterix_columns = columns
@@ -1244,6 +1248,12 @@ class FlightWindow(QMainWindow):
                 self.position_count.setText(
                     "No s'han trobat missatges ASTERIX als fitxers seleccionats."
                 )
+        QMessageBox.information(
+            self,
+            "Descodificació completada",
+            f"Temps de descodificació: {elapsed_seconds:.3f} segons\n"
+            f"Missatges descodificats: {len(messages)}",
+        )
 
     @Slot(str)
     def _on_decode_failure(self, error: str) -> None:
