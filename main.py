@@ -1562,32 +1562,13 @@ def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
 
     return DataItem(item_type,[DataItemSubfield(pos=0, name="AIRCRAFT ADDRESS", content=aircraft_address)])
 
+
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
-    # 6-bit character encoding table for aircraft identification
-    # Characters are encoded on 6 bits each (0-63)
-    charset = " ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_0123456789!\"#$%&'()*+,-./;<=>?"
+    value = int.from_bytes(data[0:6], "big")
+    characters = "".join(IA5_6BIT_CHARACTERS[(value >> shift) & 0b111111] for shift in range(42, -1, -6))
+    aircraft_id = characters.rstrip(" ")
 
-    # Read 6 octets as a 48-bit integer
-    value = int.from_bytes(data[0:6], byteorder="big")
-
-    # Extract 8 characters, each 6 bits
-    characters = []
-    for i in range(8):
-        # Extract 6-bit value from the right position
-        # Character 1 is bits 48-43, Character 2 is bits 42-37, etc.
-        shift = 42 - (i * 6)
-        char_code = (value >> shift) & 0x3F  # 0x3F = 0b111111 (6 bits)
-
-        # Map 6-bit code to ASCII character
-        if char_code < len(charset):
-            characters.append(charset[char_code])
-        else:
-            characters.append("?")  # Invalid character
-
-    # Join characters into aircraft identification string
-    aircraft_id = "".join(characters)
-
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="AIRCRAFT IDENTIFICATION", content=aircraft_id)])
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="AIRCRAFT IDENTIFICATION", content=aircraft_id)])
 
 def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     subfields = []

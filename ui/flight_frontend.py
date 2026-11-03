@@ -620,7 +620,7 @@ class FlightMap(QGraphicsView):
             -icon_bounds.center().y(),
         )
         label = QGraphicsSimpleTextItem(marker_group)
-        label.setBrush(QBrush(QColor("#263746")))
+        label.setBrush(QBrush(QColor("#EBEEF0")))
         label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
         label.setPos(9, -9)
         label.setVisible(self._labels_visible)
