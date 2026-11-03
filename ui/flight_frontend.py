@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-import csv
 import json
 import math
 import sys
@@ -10,7 +9,20 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QElapsedTimer,
+    QModelIndex,
+    QObject,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    QThread,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -30,6 +42,7 @@ from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGraphicsEllipseItem,
     QGraphicsItem,
@@ -39,6 +52,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -47,12 +61,22 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from fligth import Flight, TrackPoint, build_flights
-from main import run_pipeline
+from main import (
+    AsterixMessage,
+    CategoryMessage,
+    DataItemType,
+    export_asterix_messages_csv,
+    format_asterix_csv_row,
+    get_asterix_csv_columns,
+    get_asterix_csv_header_rows,
+    run_pipeline,
+)
 
 
 COLORS = [
@@ -67,9 +91,105 @@ COLORS = [
 ]
 
 
-def load_flights(file_path: Path) -> list[Flight]:
-    messages = run_pipeline(file_path)
-    return build_flights(messages)
+class AsterixDecodeWorker(QObject):
+    succeeded = Signal(object, object, object)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, file_paths: list[Path]) -> None:
+        super().__init__()
+        self.file_paths = file_paths
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            messages: list[AsterixMessage] = []
+            for file_path in self.file_paths:
+                try:
+                    messages.extend(run_pipeline(file_path))
+                except Exception as error:
+                    raise RuntimeError(
+                        f"No s'ha pogut descodificar {file_path.name}: {error}"
+                    ) from error
+
+            columns = get_asterix_csv_columns(messages)
+            flights = build_flights(messages)
+            self.succeeded.emit(messages, flights, columns)
+        except Exception as error:
+            self.failed.emit(str(error))
+        finally:
+            self.finished.emit()
+
+
+class AsterixCsvWorker(QObject):
+    succeeded = Signal(str)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(
+        self,
+        messages: list[AsterixMessage],
+        columns: list[tuple[CategoryMessage, DataItemType, str]],
+        csv_path: Path,
+    ) -> None:
+        super().__init__()
+        self.messages = messages
+        self.columns = columns
+        self.csv_path = csv_path
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            export_asterix_messages_csv(
+                self.messages, self.csv_path, self.columns
+            )
+            self.succeeded.emit(self.csv_path.name)
+        except Exception as error:
+            self.failed.emit(str(error))
+        finally:
+            self.finished.emit()
+
+
+class AsterixMessagesTableModel(QAbstractTableModel):
+    def __init__(
+        self,
+        messages: list[AsterixMessage],
+        columns: list[tuple[CategoryMessage, DataItemType, str]],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.messages = messages
+        self.columns = columns
+        self.header_rows = get_asterix_csv_header_rows(self.columns)
+        self._cached_message_row = -1
+        self._cached_values: list[object] = []
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.messages) + len(self.header_rows)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.columns)
+
+    def data(
+        self,
+        index: QModelIndex,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> str | None:
+        if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
+            return None
+
+        if index.row() < len(self.header_rows):
+            return self.header_rows[index.row()][index.column()]
+
+        message_row = index.row() - len(self.header_rows)
+        if message_row != self._cached_message_row:
+            self._cached_values = format_asterix_csv_row(
+                self.messages[message_row], self.columns
+            )
+            self._cached_message_row = message_row
+
+        value = self._cached_values[index.column()]
+        return "" if value is None else str(value)
 
 
 def valid_history(flight: Flight) -> list[TrackPoint]:
@@ -813,6 +933,13 @@ class FlightWindow(QMainWindow):
         self.resize(1440, 900)
 
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
+        self.asterix_messages: list[AsterixMessage] = []
+        self.asterix_columns: list[tuple[CategoryMessage, DataItemType, str]] = []
+        self._selected_file_names: list[str] = []
+        self._decode_thread: QThread | None = None
+        self._decode_worker: AsterixDecodeWorker | None = None
+        self._csv_thread: QThread | None = None
+        self._csv_worker: AsterixCsvWorker | None = None
         self.flight_by_id: dict[str, tuple[Flight, list[TrackPoint]]] = {}
         self.playback_points: dict[str, list[tuple[int, TrackPoint]]] = {}
         self.playback_frame_indices: dict[str, list[int]] = {}
@@ -854,7 +981,9 @@ class FlightWindow(QMainWindow):
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         sidebar_layout.addWidget(title)
         sidebar_layout.addWidget(
-            QLabel("Tria un fitxer ASTERIX per visualitzar els vols i les trajectòries.")
+            QLabel(
+                "Tria un o més fitxers ASTERIX per visualitzar els vols i les trajectòries."
+            )
         )
         aircraft_note = QLabel(
             "La companyia s'infereix de l'indicatiu quan es reconeix. "
@@ -863,9 +992,9 @@ class FlightWindow(QMainWindow):
         aircraft_note.setWordWrap(True)
         sidebar_layout.addWidget(aircraft_note)
 
-        choose_file = QPushButton("Tria un fitxer per descodificar")
-        choose_file.clicked.connect(self.choose_file)
-        sidebar_layout.addWidget(choose_file)
+        self.choose_file_button = QPushButton("Tria fitxers per descodificar")
+        self.choose_file_button.clicked.connect(self.choose_file)
+        sidebar_layout.addWidget(self.choose_file_button)
         self.selected_file_label = QLabel("Cap fitxer seleccionat")
         self.selected_file_label.setWordWrap(True)
         sidebar_layout.addWidget(self.selected_file_label)
@@ -890,10 +1019,14 @@ class FlightWindow(QMainWindow):
         clear_selection = QPushButton("Esborra la selecció")
         clear_selection.clicked.connect(self.clear_selection)
         sidebar_layout.addWidget(clear_selection)
-        self.export_csv_button = QPushButton("Exporta CSV")
+        self.export_csv_button = QPushButton("Exporta missatges CSV")
         self.export_csv_button.setEnabled(False)
         self.export_csv_button.clicked.connect(self.export_csv)
         sidebar_layout.addWidget(self.export_csv_button)
+        self.show_messages_button = QPushButton("Mostrar Missatges ASTERIX")
+        self.show_messages_button.setEnabled(False)
+        self.show_messages_button.clicked.connect(self.show_asterix_messages)
+        sidebar_layout.addWidget(self.show_messages_button)
 
         self.metrics = QLabel()
         self.metrics.setStyleSheet("font-size: 14px; line-height: 1.5;")
@@ -977,38 +1110,117 @@ class FlightWindow(QMainWindow):
             self.map_view.set_basemap(basemap)
 
     def choose_file(self) -> None:
-        file_name, _ = QFileDialog.getOpenFileName(
+        if self._decode_thread is not None or self._csv_thread is not None:
+            return
+
+        file_names, _ = QFileDialog.getOpenFileNames(
             self,
-            "Tria un fitxer ASTERIX",
+            "Tria un o més fitxers ASTERIX",
             "",
             "Fitxers ASTERIX (*.ast);;Tots els fitxers (*)",
         )
-        if not file_name:
+        if not file_names:
             return
 
-        file_path = Path(file_name)
-        try:
-            flights = load_flights(file_path)
-        except (OSError, ValueError, IndexError) as error:
-            QMessageBox.critical(
-                self,
-                "Error en descodificar el fitxer",
-                f"No s'ha pogut descodificar {file_path.name}:\n{error}",
-            )
-            return
+        file_paths = [Path(file_name) for file_name in file_names]
+        self._selected_file_names = [path.name for path in file_paths]
+        self.selected_file_label.setText(
+            f"Descodificant {len(file_paths)} fitxer(s): "
+            + ", ".join(self._selected_file_names)
+        )
+        self.asterix_messages = []
+        self.asterix_columns = []
+        self.show_messages_button.setEnabled(False)
+        self.export_csv_button.setEnabled(False)
+        self.set_flights([])
+        self.position_count.setText("Descodificant missatges ASTERIX...")
+        self.choose_file_button.setEnabled(False)
 
-        self.selected_file_label.setText(file_path.name)
+        thread = QThread(self)
+        worker = AsterixDecodeWorker(file_paths)
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._on_decode_success)
+        worker.failed.connect(self._on_decode_failure)
+        worker.finished.connect(thread.quit)
+        thread.started.connect(worker.run)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_decode_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._decode_thread = thread
+        self._decode_worker = worker
+        thread.start()
+
+    @Slot(object, object, object)
+    def _on_decode_success(
+        self,
+        messages: list[AsterixMessage],
+        flights: list[Flight],
+        columns: list[tuple[CategoryMessage, DataItemType, str]],
+    ) -> None:
+        self.asterix_messages = messages
+        self.asterix_columns = columns
+        self.selected_file_label.setText(", ".join(self._selected_file_names))
+        self.show_messages_button.setEnabled(bool(messages))
+        self.export_csv_button.setEnabled(bool(messages))
         self.set_flights(flights)
+        self.position_count.setText(
+            f"Missatges descodificats: {len(messages)}\n"
+            f"Vols amb posició: {len(self.flights_with_history)}"
+        )
+        if not messages:
+            self.position_count.setText(
+                "No s'han trobat missatges ASTERIX als fitxers seleccionats."
+            )
+
+    @Slot(str)
+    def _on_decode_failure(self, error: str) -> None:
+        self.position_count.setText("No s'han pogut descodificar els fitxers.")
+        QMessageBox.critical(
+            self,
+            "Error en descodificar els fitxers",
+            error,
+        )
+
+    @Slot()
+    def _on_decode_thread_finished(self) -> None:
+        self._decode_thread = None
+        self._decode_worker = None
+        self.choose_file_button.setEnabled(True)
+
+    def show_asterix_messages(self) -> None:
+        if not self.asterix_messages or not self.asterix_columns:
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Missatges ASTERIX")
+        dialog.resize(1200, 700)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(
+            QLabel(f"Missatges descodificats: {len(self.asterix_messages)}")
+        )
+
+        table = QTableView()
+        table.setModel(
+            AsterixMessagesTableModel(
+                self.asterix_messages, self.asterix_columns, table
+            )
+        )
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Interactive
+        )
+        table.horizontalHeader().setDefaultSectionSize(140)
+        layout.addWidget(table)
+        dialog.exec()
 
     def export_csv(self) -> None:
-        selected = self.selected_flights()
-        if not selected:
+        if not self.asterix_messages:
             return
 
         file_name, _ = QFileDialog.getSaveFileName(
             self,
-            "Exporta les trajectòries a CSV",
-            "vols.csv",
+            "Exporta els missatges ASTERIX a CSV",
+            "missatges_asterix.csv",
             "Fitxers CSV (*.csv);;Tots els fitxers (*)",
         )
         if not file_name:
@@ -1018,38 +1230,46 @@ class FlightWindow(QMainWindow):
         if not file_path.suffix:
             file_path = file_path.with_suffix(".csv")
 
-        try:
-            with file_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
-                writer = csv.writer(csv_file)
-                writer.writerow(
-                    (
-                        "Indicatiu",
-                        "Identificador",
-                        "Temps UTC (s des de mitjanit)",
-                        "Latitud",
-                        "Longitud",
-                        "Altitud (ft)",
-                    )
-                )
-                for flight, points in selected:
-                    for point in points:
-                        writer.writerow(
-                            (
-                                flight.callsign or "",
-                                flight.track_id,
-                                "" if point.timestamp is None else point.timestamp,
-                                point.latitude,
-                                point.longitude,
-                                "" if point.altitude is None else point.altitude,
-                            )
-                        )
-        except OSError as error:
-            QMessageBox.critical(
-                self,
-                "Error en exportar el CSV",
-                f"No s'ha pogut desar {file_path.name}:\n{error}",
-            )
-            return
+        self.export_csv_button.setEnabled(False)
+        self.choose_file_button.setEnabled(False)
+        thread = QThread(self)
+        worker = AsterixCsvWorker(
+            self.asterix_messages, self.asterix_columns, file_path
+        )
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._on_csv_export_success)
+        worker.failed.connect(self._on_csv_export_failure)
+        worker.finished.connect(thread.quit)
+        thread.started.connect(worker.run)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_csv_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._csv_thread = thread
+        self._csv_worker = worker
+        thread.start()
+
+    @Slot(str)
+    def _on_csv_export_success(self, file_name: str) -> None:
+        QMessageBox.information(
+            self,
+            "Exportació completada",
+            f"S'han exportat els missatges ASTERIX a {file_name}.",
+        )
+
+    @Slot(str)
+    def _on_csv_export_failure(self, error: str) -> None:
+        QMessageBox.critical(
+            self,
+            "Error en exportar els missatges ASTERIX",
+            error,
+        )
+
+    @Slot()
+    def _on_csv_thread_finished(self) -> None:
+        self._csv_thread = None
+        self._csv_worker = None
+        self.choose_file_button.setEnabled(True)
+        self.export_csv_button.setEnabled(bool(self.asterix_messages))
 
     def set_flights(self, flights: list[Flight]) -> None:
         self.playback_timer.stop()
@@ -1164,12 +1384,12 @@ class FlightWindow(QMainWindow):
 
     def update_map(self, *_args: object, fit: bool = False) -> None:
         selected = self.selected_flights()
-        self.export_csv_button.setEnabled(bool(selected))
         point_count = sum(len(points) for _, points in selected)
         self.metrics.setText(
             f"Vols descodificats: {self.total_flights}\n"
             f"Vols al mapa: {len(selected)}\n"
-            f"Punts de trajectòria: {point_count}"
+            f"Punts de trajectòria: {point_count}\n"
+            f"Missatges ASTERIX: {len(self.asterix_messages)}"
         )
         self.render_playback_frame(fit=fit)
 

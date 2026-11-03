@@ -35,22 +35,22 @@ def get_item_values(record: DataRecord) -> dict[str, dict[str, Any]]:
 
 def get_track_id(category: CategoryMessage, item_values: dict[str, dict[str, Any]]) -> str | None:
     if category == CategoryMessage.CAT021:
-        address = item_values.get("I021/080", {}).get("target_address")
+        address = item_values.get("I021/080", {}).get("TARGET ADDRESS")
         if isinstance(address, str) and address:
             return f"icao:{address.upper()}"
-        callsign = item_values.get("I021/170", {}).get("target_identification")
+        callsign = item_values.get("I021/170", {}).get("TARGET IDENTIFICATION")
         if isinstance(callsign, str) and callsign.strip():
             return f"callsign:{callsign.strip().upper()}"
 
     elif category == CategoryMessage.CAT048:
-        address = item_values.get("I048/220", {}).get("Aircraft Address")
+        address = item_values.get("I048/220", {}).get("AIRCRAFT ADDRESS")
         if isinstance(address, int):
             return f"icao:{address:06X}"
-        callsign = item_values.get("I048/240", {}).get("Aircraft Identification")
+        callsign = item_values.get("I048/240", {}).get("AIRCRAFT IDENTIFICATION")
         if isinstance(callsign, str) and callsign.strip():
             return f"callsign:{callsign.strip().upper()}"
 
-        track_number = item_values.get("I048/161", {}).get("Track Number")
+        track_number = item_values.get("I048/161", {}).get("TRACK NUMBER")
         source = item_values.get("I048/010", {})
         sac = source.get("SAC")
         sic = source.get("SIC")
@@ -62,9 +62,9 @@ def get_track_id(category: CategoryMessage, item_values: dict[str, dict[str, Any
 
 def get_timestamp(category: CategoryMessage, item_values: dict[str, dict[str, Any]]) -> float | None:
     if category == CategoryMessage.CAT021:
-        value = item_values.get("I021/073", {}).get("Time of Message Reception")
+        value = item_values.get("I021/073", {}).get("TIME OF MESSAGE RECEPTION")
     elif category == CategoryMessage.CAT048:
-        value = item_values.get("I048/140", {}).get("Absolute Time Stamping")
+        value = item_values.get("I048/140", {}).get("ABSOLUTE TIME STAMPING")
     else:
         return None
 
@@ -77,12 +77,12 @@ def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
 
     item_values = get_item_values(record)
     if category == CategoryMessage.CAT021:
-        flight_level = item_values.get("I021/145", {}).get("Flight Level")
+        flight_level = item_values.get("I021/145", {}).get("FLIGHT LEVEL")
     elif category == CategoryMessage.CAT048:
         altitude = item_values.get("I048/090", {})
         if altitude.get("V") != 0 or altitude.get("G") != 0:
             return None
-        flight_level = altitude.get("Flight Level")
+        flight_level = altitude.get("FLIGHT LEVEL")
     else:
         return None
 
@@ -118,8 +118,8 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
 
             if message.category == CategoryMessage.CAT021:
                 position_values = item_values.get("I021/131", {})
-                latitude = position_values.get("Latitude")
-                longitude = position_values.get("Longitude")
+                latitude = position_values.get("LATITUDE")
+                longitude = position_values.get("LONGITUDE")
                 if isinstance(latitude, (int, float)) and isinstance(longitude, (int, float)):
                     altitude = get_altitude(message.category, record)
                     if altitude is None and flight.position is not None:
@@ -135,9 +135,9 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                     flight.history.append(point)
 
             if message.category == CategoryMessage.CAT021:
-                callsign = item_values.get("I021/170", {}).get("target_identification")
+                callsign = item_values.get("I021/170", {}).get("TARGET IDENTIFICATION")
             else:
-                callsign = item_values.get("I048/240", {}).get("Aircraft Identification")
+                callsign = item_values.get("I048/240", {}).get("AIRCRAFT IDENTIFICATION")
             if isinstance(callsign, str) and callsign.strip():
                 flight.callsign = callsign.strip()
 

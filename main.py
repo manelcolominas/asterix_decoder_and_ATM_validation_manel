@@ -455,7 +455,9 @@ def _message_time_seconds(message: AsterixMessage) -> float | None:
     return None
 
 
-def export_asterix_messages_csv(asterix_messages: list[AsterixMessage],csv_path: Path) -> None:
+def get_asterix_csv_columns(
+    asterix_messages: list[AsterixMessage],
+) -> list[tuple[CategoryMessage, DataItemType, str]]:
     data_item_order = {
         item_type: index
         for index, item_type in enumerate(
@@ -494,7 +496,7 @@ def export_asterix_messages_csv(asterix_messages: list[AsterixMessage],csv_path:
                 column_discovery_order[column] = len(column_discovery_order)
             column_positions[column] = min(position, column_positions.get(column, position))
 
-    columns = sorted(
+    return sorted(
         column_positions,
         key=lambda column: (
             0 if column[0] is CategoryMessage.CAT021 else 1,
@@ -504,26 +506,47 @@ def export_asterix_messages_csv(asterix_messages: list[AsterixMessage],csv_path:
         ),
     )
 
+
+def get_asterix_csv_header_rows(
+    columns: list[tuple[CategoryMessage, DataItemType, str]],
+) -> list[list[str]]:
+    return [
+        [category.name for category, _, _ in columns],
+        [item_type.value for _, item_type, _ in columns],
+        [subfield_name for _, _, subfield_name in columns],
+    ]
+
+
+def format_asterix_csv_row(
+    message: AsterixMessage,
+    columns: list[tuple[CategoryMessage, DataItemType, str]],
+) -> list[Any]:
+    values: dict[tuple[CategoryMessage, DataItemType, str], list[Any]] = {}
+    for column, _, value in iter_csv_values(message):
+        values.setdefault(column, []).append(value)
+    return [
+        _format_csv_value(
+            values[column][0] if len(values[column]) == 1 else values[column]
+        )
+        if column in values
+        else ""
+        for column in columns
+    ]
+
+
+def export_asterix_messages_csv(
+    asterix_messages: list[AsterixMessage],
+    csv_path: Path,
+    columns: list[tuple[CategoryMessage, DataItemType, str]] | None = None,
+) -> None:
+    if columns is None:
+        columns = get_asterix_csv_columns(asterix_messages)
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
         writer = csv.writer(csv_file)
-        writer.writerow([category.name for category, _, _ in columns])
-        writer.writerow([item_type.value for _, item_type, _ in columns])
-        writer.writerow([subfield_name for _, _, subfield_name in columns])
+        writer.writerows(get_asterix_csv_header_rows(columns))
 
         for message in asterix_messages:
-            values: dict[tuple[CategoryMessage, DataItemType, str], list[Any]] = {}
-            for column, _, value in iter_csv_values(message):
-                values.setdefault(column, []).append(value)
-            writer.writerow(
-                [
-                    _format_csv_value(
-                        values[column][0] if len(values[column]) == 1 else values[column]
-                    )
-                    if column in values
-                    else ""
-                    for column in columns
-                ]
-            )
+            writer.writerow(format_asterix_csv_row(message, columns))
 
 def read_asterix_messages_bytes(binary_file_path: Path) -> bytes:
     data = binary_file_path.read_bytes()
@@ -576,10 +599,7 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
         while offset < chunk_len:
             end = offset + ((chunk[offset + 1] << 8) | chunk[offset + 2])
             category = chunk[offset]
-            if (
-                category == CategoryMessage.CAT021.value
-                and message_has_position_in_area(chunk, offset, end)
-            ) or category == CategoryMessage.CAT048.value:
+            if category in CATEGORY_VALUES:
                 messages.append(decode_asterix_message(chunk, offset, end))
             offset = end
         return messages
@@ -588,67 +608,10 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             gc.enable()
 
 
-def message_has_position_in_area(data: bytes, start: int, end: int ) -> bool:
-    if data[start] != CategoryMessage.CAT021.value:
-        return False
-
-    dispatch = get_dispatch(CategoryMessage.CAT021)
-    offset = start + 3
-    position_in_area = False
-    ground_report = False
-
-    while offset < end:
-        present: tuple = ()
-        fspec_octet_index = 0
-
-        while True:
-            if offset >= end:
-                raise ValueError("Missatge ASTERIX truncat mentre es llegia l'FSPEC")
-
-            fspec_octet = data[offset]
-            offset += 1
-
-            if fspec_octet_index < len(dispatch):
-                present += dispatch[fspec_octet_index][fspec_octet]
-
-            fspec_octet_index += 1
-            if not fspec_octet & 1:
-                break
-
-        for entry in present:
-            if entry is None:
-                raise ValueError("FRN ASTERIX sense definició")
-
-            item_type, _, fixed_length, end_fn, end_param, _ = entry
-
-            if fixed_length is not None:
-                item_end = offset + fixed_length
-            else:
-                item_end = end_fn(data, offset, end_param)
-
-            if item_end > end:
-                raise ValueError("Camp ASTERIX fora dels límits del missatge")
-
-            if item_type is DataItemType.I021_040 and item_end - offset > 1:
-                ground_report |= bool(data[offset + 1] & 0x40)
-            elif item_type is DataItemType.I021_131:
-                position = decode_data_item_I021_131(item_type,data[offset:item_end])
-                coordinates = { subfield.name: subfield.content for subfield in position.content}
-                latitude = coordinates["LATITUDE"]
-                longitude = coordinates["LONGITUDE"]
-
-                if 40.9 < latitude < 41.7 and 1.5 < longitude < 2.6:
-                    position_in_area = True
-
-            offset = item_end
-
-    return position_in_area and not ground_report
-
-
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
-    executor = ProcessPoolExecutor() 
-    decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
-    return [message for chunk in decoded_chunks for message in chunk]
+    with ProcessPoolExecutor() as executor:
+        decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
+        return [message for chunk in decoded_chunks for message in chunk]
 
 
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
@@ -937,7 +900,7 @@ def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     # Convert to octal string representation (4 digits)
     mode3a_octal = format(mode3a_code, '04o')
 
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v), DataItemSubfield(pos=1, name="G", content=g), DataItemSubfield(pos=2, name="L", content=l), DataItemSubfield(pos=3, name="MODE3A", content=mode3a_octal)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v), DataItemSubfield(pos=1, name="G", content=g), DataItemSubfield(pos=2, name="L", content=l), DataItemSubfield(pos=3, name="MODE 3A", content=mode3a_octal)])
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Message Reception for Position: 3 octets forming an unsigned integer
@@ -1039,7 +1002,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         longitudinal = value & 0b00011111
 
-        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"Lateral Direction": lateral_direction,"Lateral": lateral_magnitude * 2,"Longitudinal": longitudinal * 2}))
+        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral_magnitude * 2,"LONGITUDINAL": longitudinal * 2}))
 
         offset += 1
 
@@ -1237,7 +1200,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
             pin = (value >> 16) & 0x3FFF
             national_origin = value & 0x07FF
 
-            mes_content["PNO_CONTENT"] = {"PIN": pin,"National Origin": national_origin}
+            mes_content["PNO_CONTENT"] = {"PIN": pin,"NATIONAL ORIGIN": national_origin}
 
             offset += 4
 
@@ -1328,7 +1291,7 @@ def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:3], "big")
     # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
     absolute_time_stamping = value / 128
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="ABSOLUTE_TIME_STAMPING", content=[absolute_time_stamping])])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="ABSOLUTE TIMESTAMPING", content=[absolute_time_stamping])])
 
 def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -1437,7 +1400,6 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     """
         Additional information on the quality of the target report.
     """
-
     idx = 0
     primary = data[idx]
     idx += 1
