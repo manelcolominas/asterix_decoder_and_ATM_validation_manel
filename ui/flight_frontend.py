@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-import json
 import math
 import sys
 import zlib
@@ -223,7 +222,6 @@ WORLD_HALF_WIDTH = math.pi * EARTH_RADIUS_METERS
 WORLD_HALF_HEIGHT = EARTH_RADIUS_METERS * math.log(
     math.tan(math.pi / 4 + math.radians(MAX_MERCATOR_LATITUDE) / 2)
 )
-MAP_DATA_PATH = Path(__file__).resolve().parent / "data" / "ne_50m_admin_0_countries.geojson"
 WORLD_IMAGERY_TILE_URL = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/"
     "World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -358,8 +356,7 @@ class FlightMap(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._flight_items: dict[str, FlightItems] = {}
         self._svg_renderers: dict[Path, QSvgRenderer] = {}
-        self._vector_basemap_items: list[QGraphicsItem] = []
-        self._satellite_mode = False
+        self._satellite_mode = True
         self._tile_group = QGraphicsItemGroup()
         self._tile_group.setZValue(-10)
         self.map_scene.addItem(self._tile_group)
@@ -369,9 +366,10 @@ class FlightMap(QGraphicsView):
         self._desired_tiles: set[tuple[int, int, int]] = set()
         self._tile_errors: dict[tuple[int, int, int], str] = {}
         self._network = QNetworkAccessManager(self)
-        self._tile_status = "Mapa cartogràfic local"
+        self._tile_status = (
+            f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
+        )
         self._selected_aircraft: str | None = None
-        self.load_basemap()
         self.map_scene.setSceneRect(
             QRectF(
                 -WORLD_HALF_WIDTH,
@@ -390,119 +388,6 @@ class FlightMap(QGraphicsView):
             math.tan(math.pi / 4 + math.radians(latitude) / 2)
         )
         return QPointF(x, y)
-
-    @staticmethod
-    def polygons(geometry: dict[str, object]) -> list[list[list[list[float]]]]:
-        geometry_type = geometry.get("type")
-        coordinates = geometry.get("coordinates")
-        if geometry_type == "Polygon" and isinstance(coordinates, list):
-            return [coordinates]
-        if geometry_type == "MultiPolygon" and isinstance(coordinates, list):
-            return coordinates
-        return []
-
-    def load_basemap(self) -> None:
-        data = json.loads(MAP_DATA_PATH.read_text(encoding="utf-8"))
-        if data.get("type") != "FeatureCollection" or not isinstance(data.get("features"), list):
-            raise ValueError(
-                f"El fitxer cartogràfic no és una col·lecció GeoJSON vàlida: {MAP_DATA_PATH}"
-            )
-
-        for feature in data["features"]:
-            geometry = feature.get("geometry")
-            properties = feature.get("properties") or {}
-            if not isinstance(geometry, dict):
-                continue
-
-            country_path = QPainterPath()
-            country_path.setFillRule(Qt.FillRule.OddEvenFill)
-            for polygon in self.polygons(geometry):
-                for ring in polygon:
-                    projected = [
-                        self.project(coordinate[0], coordinate[1])
-                        for coordinate in ring
-                        if isinstance(coordinate, list)
-                        and len(coordinate) >= 2
-                        and isinstance(coordinate[0], (int, float))
-                        and isinstance(coordinate[1], (int, float))
-                        and math.isfinite(coordinate[0])
-                        and math.isfinite(coordinate[1])
-                    ]
-                    if len(projected) < 3:
-                        continue
-                    country_path.moveTo(projected[0])
-                    for point in projected[1:]:
-                        country_path.lineTo(point)
-                    country_path.closeSubpath()
-
-            if country_path.isEmpty():
-                continue
-            country_item = self.map_scene.addPath(
-                country_path,
-                QPen(QColor("#a3ad9f"), 0),
-                QBrush(QColor("#e9e6d5")),
-            )
-            country_item.setZValue(-3)
-
-            country_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-            country_item.setFlag(
-                QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
-                False,
-            )
-            self._vector_basemap_items.append(country_item)
-
-            label_rank = properties.get("LABELRANK", 99)
-            label_x = properties.get("LABEL_X")
-            label_y = properties.get("LABEL_Y")
-            country_name = properties.get("ADMIN") or properties.get("NAME")
-            if (
-                isinstance(label_rank, (int, float))
-                and label_rank <= 4
-                and isinstance(label_x, (int, float))
-                and isinstance(label_y, (int, float))
-                and country_name
-            ):
-                label = QGraphicsSimpleTextItem(str(country_name))
-                label.setBrush(QBrush(QColor("#778274")))
-                label.setFont(QFont("Arial", 9))
-                label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-                label.setPos(self.project(label_x, label_y))
-                label.setZValue(-2)
-                label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-                
-                self.map_scene.addItem(label)
-                self._vector_basemap_items.append(label)
-
-        graticule = QPainterPath()
-        for longitude in range(-180, 181, 10):
-            graticule.moveTo(self.project(longitude, -MAX_MERCATOR_LATITUDE))
-            graticule.lineTo(self.project(longitude, MAX_MERCATOR_LATITUDE))
-        for latitude in range(-80, 81, 10):
-            graticule.moveTo(self.project(-180, latitude))
-            graticule.lineTo(self.project(180, latitude))
-        grid_item = self.map_scene.addPath(graticule, QPen(QColor("#9db9c5"), 0))
-        grid_item.setZValue(-1)
-        grid_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self._vector_basemap_items.append(grid_item)
-
-    def set_basemap(self, basemap: str) -> None:
-        satellite_mode = basemap == "satellite"
-        if basemap not in {"vector", "satellite"}:
-            raise ValueError(f"Capa de mapa no reconeguda: {basemap}")
-        if satellite_mode == self._satellite_mode:
-            return
-
-        if satellite_mode:
-            self._tile_errors.clear()
-        self._satellite_mode = satellite_mode
-        for item in self._vector_basemap_items:
-            item.setVisible(not satellite_mode)
-        self._tile_group.setVisible(satellite_mode)
-        if satellite_mode:
-            self._refresh_satellite_tiles()
-        else:
-            self._tile_status = "Mapa cartogràfic local"
-            self.basemapStatusChanged.emit(self._tile_status)
 
     def _refresh_satellite_tiles(self) -> None:
         if (
@@ -1039,20 +924,15 @@ class FlightWindow(QMainWindow):
         self.map_view = FlightMap()
         self.map_view.aircraftSelected.connect(self.select_list_flight)
         self.map_view.coordinateChanged.connect(self.show_coordinates)
-        self.basemap_status_label = QLabel("Mapa cartogràfic local")
+        self.basemap_status_label = QLabel(
+            f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
+        )
         self.basemap_status_label.setStyleSheet("font-size: 10px;")
         self.basemap_status_label.setWordWrap(True)
         self.map_view.basemapStatusChanged.connect(self.basemap_status_label.setText)
         map_panel = QWidget()
         map_layout = QVBoxLayout(map_panel)
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("Mapa:"))
-        self.basemap_combo = QComboBox()
-        self.basemap_combo.addItem("Cartogràfic", "vector")
-        self.basemap_combo.addItem("Satèl·lit", "satellite")
-        self.basemap_combo.currentIndexChanged.connect(self.change_basemap)
-        self.basemap_combo.setCurrentIndex(1)
-        controls.addWidget(self.basemap_combo)
         zoom_in = QPushButton("Apropa")
         zoom_in.clicked.connect(self.map_view.zoom_in)
         controls.addWidget(zoom_in)
@@ -1107,11 +987,6 @@ class FlightWindow(QMainWindow):
         self.setCentralWidget(central_widget)
 
         self.set_flights([])
-
-    def change_basemap(self, index: int) -> None:
-        basemap = self.basemap_combo.itemData(index)
-        if isinstance(basemap, str):
-            self.map_view.set_basemap(basemap)
 
     def choose_file(self) -> None:
         if self._decode_thread is not None or self._csv_thread is not None:
