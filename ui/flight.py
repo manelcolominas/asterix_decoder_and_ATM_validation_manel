@@ -5,7 +5,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from main import AsterixMessage, CategoryMessage, DataRecord
+from main import (
+    AsterixMessage,
+    CategoryMessage,
+    DataRecord,
+    cat048_polar_to_wgs84,
+    is_cat048_aircraft_report,
+)
 
 @dataclass
 class TrackPoint:
@@ -64,7 +70,7 @@ def get_timestamp(category: CategoryMessage, item_values: dict[str, dict[str, An
     if category == CategoryMessage.CAT021:
         value = item_values.get("I021/073", {}).get("TIME OF MESSAGE RECEPTION")
     elif category == CategoryMessage.CAT048:
-        value = item_values.get("I048/140", {}).get("ABSOLUTE TIME STAMPING")
+        value = item_values.get("I048/140", {}).get("ABSOLUTE TIMESTAMPING")
     else:
         return None
 
@@ -94,15 +100,23 @@ def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """Group decoded ASTERIX records by aircraft and retain their known positions.
 
-    CAT021 positions are stored as geographic coordinates. CAT048 polar positions
-    are not converted because that requires the radar's geographic location.
-    Records without a usable aircraft identity are skipped.
+    CAT021 positions are geographic coordinates. CAT048 slant polar positions
+    are converted using the BCN radar location. Records without a usable aircraft
+    identity are skipped.
     """
     flights_by_id: dict[str, Flight] = {}
 
     for message in messages:
         for record in message.records:
             item_values = get_item_values(record)
+            if (
+                message.category == CategoryMessage.CAT048
+                and not is_cat048_aircraft_report(
+                    item_values.get("I048/020", {}).get("TYP")
+                )
+            ):
+                continue
+
             track_id = get_track_id(message.category, item_values)
             if track_id is None:
                 continue
@@ -116,23 +130,41 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
             if timestamp is not None:
                 flight.last_seen = timestamp
 
+            latitude = longitude = None
+            altitude = get_altitude(message.category, record)
             if message.category == CategoryMessage.CAT021:
-                position_values = item_values.get("I021/131", {})
+                position_values = item_values.get(
+                    "I021/131"
+                ) or item_values.get("I021/130", {})
                 latitude = position_values.get("LATITUDE")
                 longitude = position_values.get("LONGITUDE")
-                if isinstance(latitude, (int, float)) and isinstance(longitude, (int, float)):
-                    altitude = get_altitude(message.category, record)
+            elif message.category == CategoryMessage.CAT048:
+                position_values = item_values.get("I048/040", {})
+                rho = position_values.get("RHO")
+                theta = position_values.get("THETA")
+                if isinstance(rho, (int, float)) and isinstance(
+                    theta, (int, float)
+                ):
                     if altitude is None and flight.position is not None:
                         altitude = flight.position.altitude
+                    coordinates = cat048_polar_to_wgs84(rho, theta, altitude)
+                    if coordinates is not None:
+                        latitude, longitude = coordinates
 
-                    point = TrackPoint(
-                        timestamp=timestamp,
-                        latitude=latitude,
-                        longitude=longitude,
-                        altitude=altitude,
-                    )
-                    flight.position = point
-                    flight.history.append(point)
+            if (
+                isinstance(latitude, (int, float))
+                and isinstance(longitude, (int, float))
+            ):
+                if altitude is None and flight.position is not None:
+                    altitude = flight.position.altitude
+                point = TrackPoint(
+                    timestamp=timestamp,
+                    latitude=latitude,
+                    longitude=longitude,
+                    altitude=altitude,
+                )
+                flight.position = point
+                flight.history.append(point)
 
             if message.category == CategoryMessage.CAT021:
                 callsign = item_values.get("I021/170", {}).get("TARGET IDENTIFICATION")

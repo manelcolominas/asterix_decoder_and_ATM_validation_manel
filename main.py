@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import math
 from pathlib import Path
 import time
 
@@ -369,6 +370,7 @@ INTERESTING_DATA_ITEMS = {
     DataItemType.I021_070,
     DataItemType.I021_073,
     DataItemType.I021_080,
+    DataItemType.I021_130,
     DataItemType.I021_131,
     DataItemType.I021_145,
     DataItemType.I021_170,
@@ -657,6 +659,23 @@ def filter_messages_to_region(
                 for field in record.fields
                 if field.item.item_type in identity_types
             }
+            if message.category == CategoryMessage.CAT048:
+                report_descriptor = identity_items.get(DataItemType.I048_020)
+                report_type = (
+                    next(
+                        (
+                            field.content
+                            for field in report_descriptor.content
+                            if field.name == "TYP"
+                        ),
+                        None,
+                    )
+                    if report_descriptor is not None
+                    else None
+                )
+                if not is_cat048_aircraft_report(report_type):
+                    continue
+
             aircraft_id = _region_aircraft_id(message.category, identity_items)
             was_in_region = aircraft_id in aircraft_in_region
 
@@ -664,7 +683,9 @@ def filter_messages_to_region(
                 message.category == CategoryMessage.CAT021
                 and aircraft_id is not None
             ):
-                position = identity_items.get(DataItemType.I021_131)
+                position = identity_items.get(
+                    DataItemType.I021_131
+                ) or identity_items.get(DataItemType.I021_130)
                 if position is not None:
                     values = {
                         field.name: field.content for field in position.content
@@ -678,9 +699,18 @@ def filter_messages_to_region(
                             aircraft_in_region.add(aircraft_id)
                         else:
                             aircraft_in_region.discard(aircraft_id)
+            elif message.category == CategoryMessage.CAT048 and aircraft_id is not None:
+                coordinates = _cat048_position(identity_items)
+                if coordinates is not None:
+                    if is_inside_region(*coordinates):
+                        aircraft_in_region.add(aircraft_id)
+                    else:
+                        aircraft_in_region.discard(aircraft_id)
 
             if aircraft_id in aircraft_in_region or (
-                message.category == CategoryMessage.CAT021 and was_in_region
+                message.category
+                in (CategoryMessage.CAT021, CategoryMessage.CAT048)
+                and was_in_region
             ):
                 filtered_records.append(record)
 
@@ -870,10 +900,29 @@ def decode_records_message(
             if item_type in identity_types and decode_fn is not None:
                 identity_items[item_type] = decode_fn(data[item_start:item_end])
 
+        if category == CategoryMessage.CAT048:
+            report_descriptor = identity_items.get(DataItemType.I048_020)
+            report_type = (
+                next(
+                    (
+                        field.content
+                        for field in report_descriptor.content
+                        if field.name == "TYP"
+                    ),
+                    None,
+                )
+                if report_descriptor is not None
+                else None
+            )
+            if not is_cat048_aircraft_report(report_type):
+                continue
+
         aircraft_id = _region_aircraft_id(category, identity_items)
         was_in_region = aircraft_id in aircraft_in_region
         if category == CategoryMessage.CAT021 and aircraft_id is not None:
-            position = identity_items.get(DataItemType.I021_131)
+            position = identity_items.get(
+                DataItemType.I021_131
+            ) or identity_items.get(DataItemType.I021_130)
             if position is not None:
                 values = {field.name: field.content for field in position.content}
                 latitude = values.get("LATITUDE")
@@ -885,10 +934,15 @@ def decode_records_message(
                         aircraft_in_region.add(aircraft_id)
                     else:
                         aircraft_in_region.discard(aircraft_id)
+        elif category == CategoryMessage.CAT048 and aircraft_id is not None:
+            coordinates = _cat048_position(identity_items)
+            if coordinates is not None:
+                if is_inside_region(*coordinates):
+                    aircraft_in_region.add(aircraft_id)
+                else:
+                    aircraft_in_region.discard(aircraft_id)
 
-        if aircraft_id not in aircraft_in_region and not (
-            category == CategoryMessage.CAT021 and was_in_region
-        ):
+        if aircraft_id not in aircraft_in_region and not was_in_region:
             continue
 
         fields = []
@@ -1088,6 +1142,23 @@ def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     longitude = longitude_raw * lsb
 
     return DataItem(item_type,[DataItemSubfield(pos=0,name="LATITUDE",content=latitude),DataItemSubfield(pos=4,name="LONGITUDE",content=longitude)])
+
+
+def decode_data_item_I021_130(item_type: DataItemType, data: bytes) -> DataItem:
+    latitude_raw = int.from_bytes(data[0:3], byteorder="big", signed=True)
+    longitude_raw = int.from_bytes(data[3:6], byteorder="big", signed=True)
+    lsb = 180.0 / (2 ** 23)
+    latitude = latitude_raw * lsb
+    longitude = longitude_raw * lsb
+
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(pos=0, name="LATITUDE", content=latitude),
+            DataItemSubfield(pos=3, name="LONGITUDE", content=longitude),
+        ],
+    )
+
 
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
@@ -1878,15 +1949,117 @@ def is_inside_region(latitude: float, longitude: float) -> bool:
     return 40.9 < latitude < 41.7 and 1.5 < longitude < 2.6
 
 
+def is_cat048_aircraft_report(report_type: object) -> bool:
+    return isinstance(report_type, int) and 2 <= report_type <= 7
+
+
+RADAR_BCN_LATITUDE = 41 + 18 / 60 + 2.5284 / 3600
+RADAR_BCN_LONGITUDE = 2 + 6 / 60 + 7.4095 / 3600
+RADAR_BCN_ALTITUDE_METERS = 2.007 + 25.25
+EARTH_RADIUS_METERS = 6_371_000
+
+
+def cat048_polar_to_wgs84(
+    rho_nm: float,
+    theta_degrees: float,
+    altitude_ft: float | None = None,
+) -> tuple[float, float] | None:
+    """Convert CAT048 slant range to WGS-84 using the BCN radar.
+
+    Without a valid target altitude, assumes it is at the radar antenna height.
+    """
+    if (
+        not math.isfinite(rho_nm)
+        or rho_nm < 0
+        or not math.isfinite(theta_degrees)
+        or (
+            altitude_ft is not None
+            and not math.isfinite(altitude_ft)
+        )
+    ):
+        return None
+
+    radar_radius = EARTH_RADIUS_METERS + RADAR_BCN_ALTITUDE_METERS
+    target_radius = EARTH_RADIUS_METERS + (
+        RADAR_BCN_ALTITUDE_METERS
+        if altitude_ft is None
+        else altitude_ft * 0.3048
+    )
+    slant_range = rho_nm * 1852
+    if (
+        slant_range < abs(target_radius - radar_radius)
+        or slant_range > target_radius + radar_radius
+    ):
+        return None
+
+    cosine = (
+        radar_radius**2 + target_radius**2 - slant_range**2
+    ) / (2 * radar_radius * target_radius)
+    central_angle = math.acos(max(-1.0, min(1.0, cosine)))
+
+    latitude1 = math.radians(RADAR_BCN_LATITUDE)
+    longitude1 = math.radians(RADAR_BCN_LONGITUDE)
+    bearing = math.radians(theta_degrees)
+    latitude2 = math.asin(
+        math.sin(latitude1) * math.cos(central_angle)
+        + math.cos(latitude1) * math.sin(central_angle) * math.cos(bearing)
+    )
+    longitude2 = longitude1 + math.atan2(
+        math.sin(bearing) * math.sin(central_angle) * math.cos(latitude1),
+        math.cos(central_angle)
+        - math.sin(latitude1) * math.sin(latitude2),
+    )
+    longitude_degrees = (math.degrees(longitude2) + 540) % 360 - 180
+    return math.degrees(latitude2), longitude_degrees
+
+
+def _cat048_position(
+    items: dict[DataItemType, DataItem],
+) -> tuple[float, float] | None:
+    position = items.get(DataItemType.I048_040)
+    if position is None:
+        return None
+    values = {field.name: field.content for field in position.content}
+    rho = values.get("RHO")
+    theta = values.get("THETA")
+    if not isinstance(rho, (int, float)) or not isinstance(theta, (int, float)):
+        return None
+
+    altitude_ft = None
+    altitude = items.get(DataItemType.I048_090)
+    if altitude is not None:
+        altitude_values = {
+            field.name: field.content for field in altitude.content
+        }
+        flight_level = altitude_values.get("FLIGHT LEVEL")
+        if (
+            altitude_values.get("V") == 0
+            and altitude_values.get("G") == 0
+            and isinstance(flight_level, (int, float))
+        ):
+            altitude_ft = flight_level * 100
+
+    return cat048_polar_to_wgs84(rho, theta, altitude_ft)
+
+
 CAT021_REGION_IDENTITY_ITEMS = frozenset(
     {
         DataItemType.I021_080,
+        DataItemType.I021_130,
         DataItemType.I021_131,
         DataItemType.I021_170,
     }
 )
 CAT048_REGION_IDENTITY_ITEMS = frozenset(
-    {DataItemType.I048_220, DataItemType.I048_240}
+    {
+        DataItemType.I048_040,
+        DataItemType.I048_090,
+        DataItemType.I048_020,
+        DataItemType.I048_010,
+        DataItemType.I048_161,
+        DataItemType.I048_220,
+        DataItemType.I048_240,
+    }
 )
 
 
@@ -1928,6 +2101,34 @@ def _region_aircraft_id(
     )
     if isinstance(callsign, str) and callsign.strip():
         return f"callsign:{callsign.strip().upper()}"
+    if category == CategoryMessage.CAT048:
+        track_number_item = items.get(DataItemType.I048_161)
+        source_item = items.get(DataItemType.I048_010)
+        track_number = (
+            next(
+                (
+                    field.content
+                    for field in track_number_item.content
+                    if field.name == "TRACK NUMBER"
+                ),
+                None,
+            )
+            if track_number_item is not None
+            else None
+        )
+        source_values = (
+            {field.name: field.content for field in source_item.content}
+            if source_item is not None
+            else {}
+        )
+        sac = source_values.get("SAC")
+        sic = source_values.get("SIC")
+        if (
+            isinstance(track_number, int)
+            and isinstance(sac, int)
+            and isinstance(sic, int)
+        ):
+            return f"cat048:{sac:03d}:{sic:03d}:{track_number}"
     return None
 
 
@@ -1977,6 +2178,7 @@ CAT021_ITEM_DECODERS = {
     DataItemType.I021_070: partial(decode_data_item_I021_070, DataItemType.I021_070),
     DataItemType.I021_073: partial(decode_data_item_I021_073, DataItemType.I021_073),
     DataItemType.I021_080: partial(decode_data_item_I021_080, DataItemType.I021_080),
+    DataItemType.I021_130: partial(decode_data_item_I021_130, DataItemType.I021_130),
     DataItemType.I021_131: partial(decode_data_item_I021_131, DataItemType.I021_131),
     DataItemType.I021_145: partial(decode_data_item_I021_145, DataItemType.I021_145),
     DataItemType.I021_170: partial(decode_data_item_I021_170, DataItemType.I021_170),

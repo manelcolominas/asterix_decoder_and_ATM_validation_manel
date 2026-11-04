@@ -234,6 +234,15 @@ OCTET 1                                     OCTET 2                             
 
 ---
 
+### I021/130 — Position in WGS-84 Co-ordinates
+
+**Format:** 6 octets, longitud fixa. Opcional (alternativa a I021/131).
+
+Latitud i longitud són enters amb signe de 24 bits en complement a 2.
+L'escalat és `180 / 2²³` graus per bit menys significatiu.
+
+---
+
 ### I021/131 — High-Resolution Position in WGS-84 Co-ordinates
 
 **Format:** 8 octets, longitud fixa. Opcional (alternativa a I021/130).
@@ -444,6 +453,7 @@ OCTET 1
 | I021/070 | 2 | — |
 | I021/080 | 3 | — |
 | I021/073 | 3 | — |
+| I021/130 | 6 | — |
 | I021/131 | 8 | — |
 | I021/145 | 2 | — |
 | I021/170 | 6 | — |

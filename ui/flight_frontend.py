@@ -935,7 +935,8 @@ class FlightWindow(QMainWindow):
         aircraft_note = QLabel(
             "Tria o arrossega fitxers ASTERIX a la finestra. La companyia "
             "s'infereix de l'indicatiu quan es reconeix. El model de l'avió "
-            "és només visual: aquestes dades no l'identifiquen."
+            "és només visual: aquestes dades no l'identifiquen. En CAT048 "
+            "només es mostren informes amb resposta SSR/Mode S."
         )
         aircraft_note.setWordWrap(True)
         sidebar_layout.addWidget(aircraft_note)
