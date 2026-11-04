@@ -1331,10 +1331,14 @@ class FlightWindow(QMainWindow):
         if not self.asterix_messages:
             return
 
+        default_file_name = (
+            f"{Path(self._selected_file_names[0]).stem}"
+            "_missatges_decodificats.csv"
+        )
         file_name, _ = QFileDialog.getSaveFileName(
             self,
             "Exporta els missatges ASTERIX a CSV",
-            "missatges_asterix.csv",
+            default_file_name,
             "Fitxers CSV (*.csv);;Tots els fitxers (*)",
         )
         if not file_name:

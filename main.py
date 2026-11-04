@@ -1706,7 +1706,7 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
 
     mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
     fms_alt_ft = fms_alt_raw * 16
-    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
+    baro_pressure_mb = 1000 + (baro_pressure_raw * 0.1)
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
@@ -1744,7 +1744,7 @@ def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
     track_rate_status = (bds_data >> 15) & 0x1  # Bit 41
 
     true_airspeed_raw = (bds_data >> 2) & 0x1FFF  # Bits 42-54
-    true_airspeed_status = bds_data & 0x1  # Bit 55
+    true_airspeed_status = (bds_data >> 1) & 0x1  # Bit 55
 
     roll_angle_deg = roll_angle_raw * (45 / 256)
     if roll_angle_sign:
