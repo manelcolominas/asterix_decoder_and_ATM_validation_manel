@@ -49,7 +49,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
     QGraphicsEllipseItem,
     QGraphicsItem,
@@ -71,6 +70,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSplitter,
+    QTabWidget,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -1082,6 +1082,25 @@ class FlightWindow(QMainWindow):
         playback_controls.addWidget(self.timeline_label)
         map_layout.addLayout(playback_controls)
 
+        self.content_tabs = QTabWidget()
+        self.content_tabs.addTab(map_panel, "Mapa")
+
+        messages_panel = QWidget()
+        messages_layout = QVBoxLayout(messages_panel)
+        self.asterix_messages_count = QLabel()
+        messages_layout.addWidget(self.asterix_messages_count)
+        self.asterix_table = QTableView()
+        self.asterix_table.verticalHeader().hide()
+        self.asterix_table.setAlternatingRowColors(True)
+        self.asterix_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Interactive
+        )
+        self.asterix_table.horizontalHeader().setDefaultSectionSize(140)
+        messages_layout.addWidget(self.asterix_table)
+        self.asterix_table_model: AsterixMessagesTableModel | None = None
+        self._refresh_asterix_messages_view()
+        self.content_tabs.addTab(messages_panel, "Missatges ASTERIX")
+
         # Barra d'estat: coordenades a l'esquerra, atribució del mapa a la dreta.
         self.coordinates_label = QLabel(
             "Arrossega per desplaçar · Roda del ratolí per fer zoom · "
@@ -1092,7 +1111,7 @@ class FlightWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(sidebar)
-        splitter.addWidget(map_panel)
+        splitter.addWidget(self.content_tabs)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setChildrenCollapsible(False)
@@ -1213,6 +1232,7 @@ class FlightWindow(QMainWindow):
         )
         self.asterix_messages = []
         self.asterix_columns = []
+        self._refresh_asterix_messages_view()
         self.show_messages_button.setEnabled(False)
         self.export_csv_button.setEnabled(False)
         self.set_flights([])
@@ -1248,6 +1268,7 @@ class FlightWindow(QMainWindow):
     ) -> None:
         self.asterix_messages = messages
         self.asterix_columns = columns
+        self._refresh_asterix_messages_view()
         self.selected_file_label.setText(", ".join(self._selected_file_names))
         self.show_messages_button.setEnabled(bool(messages))
         self.export_csv_button.setEnabled(bool(messages))
@@ -1292,28 +1313,19 @@ class FlightWindow(QMainWindow):
         if not self.asterix_messages or not self.asterix_columns:
             return
 
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Missatges ASTERIX")
-        dialog.resize(1200, 700)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(
-            QLabel(f"Missatges descodificats: {len(self.asterix_messages)}")
-        )
+        self.content_tabs.setCurrentIndex(1)
 
-        table = QTableView()
-        table.setModel(
-            AsterixMessagesTableModel(
-                self.asterix_messages, self.asterix_columns, table
-            )
+    def _refresh_asterix_messages_view(self) -> None:
+        self.asterix_messages_count.setText(
+            f"Missatges descodificats: {len(self.asterix_messages)}"
         )
-        table.verticalHeader().hide()
-        table.setAlternatingRowColors(True)
-        table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Interactive
+        model = AsterixMessagesTableModel(
+            self.asterix_messages, self.asterix_columns, self.asterix_table
         )
-        table.horizontalHeader().setDefaultSectionSize(140)
-        layout.addWidget(table)
-        dialog.exec()
+        self.asterix_table.setModel(model)
+        if self.asterix_table_model is not None:
+            self.asterix_table_model.deleteLater()
+        self.asterix_table_model = model
 
     def export_csv(self) -> None:
         if not self.asterix_messages:
