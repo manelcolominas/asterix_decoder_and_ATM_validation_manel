@@ -85,6 +85,7 @@ from main import (
     format_asterix_csv_row,
     get_asterix_csv_columns,
     get_asterix_csv_header_rows,
+    is_inside_region,
     run_pipeline,
 )
 
@@ -207,7 +208,9 @@ class AsterixMessagesTableModel(QAbstractTableModel):
         return "" if value is None else str(value)
 
 
-def valid_history(flight: Flight) -> list[TrackPoint]:
+def valid_history(
+    flight: Flight, filter_to_region: bool = False
+) -> list[TrackPoint]:
     return [
         point
         for point in flight.history
@@ -215,7 +218,20 @@ def valid_history(flight: Flight) -> list[TrackPoint]:
         and math.isfinite(point.longitude)
         and -90 <= point.latitude <= 90
         and -180 <= point.longitude <= 180
+        and (
+            not filter_to_region
+            or is_inside_region(point.latitude, point.longitude)
+        )
     ]
+
+
+def flight_is_active(
+    playback_points: list[tuple[int, TrackPoint]], frame: int
+) -> bool:
+    return bool(
+        playback_points
+        and playback_points[0][0] <= frame <= playback_points[-1][0]
+    )
 
 
 def flight_label(flight: Flight) -> str:
@@ -897,6 +913,7 @@ class FlightWindow(QMainWindow):
         )
         self.total_flights = 0
         self._current_positions: dict[str, tuple[TrackPoint, float | None]] = {}
+        self._flight_visibility: dict[str, bool] = {}
         self._settings = QSettings("ASTERIX", "FlightTracker")
         self.setAcceptDrops(True)
         self.playback_timer = QTimer(self)
@@ -1361,7 +1378,7 @@ class FlightWindow(QMainWindow):
         self.flights_with_history = [
             (flight, points)
             for flight in flights
-            if (points := valid_history(flight))
+            if (points := valid_history(flight, self._filter_to_region))
         ]
         self.flights_with_history.sort(
             key=lambda item: (
@@ -1437,22 +1454,18 @@ class FlightWindow(QMainWindow):
         self.set_playback_speed(self.playback_speed_combo.currentIndex())
         self.update_playback_controls()
         self.total_flights = len(flights)
+        self._flight_visibility = {
+            flight.track_id: True for flight, _ in self.flights_with_history
+        }
+        self.flight_list.blockSignals(True)
+        try:
+            self.flight_list.clear()
+        finally:
+            self.flight_list.blockSignals(False)
         self.position_count.setText(
             f"Vols amb posició: {len(self.flights_with_history)}"
         )
 
-        self.flight_list.blockSignals(True)
-        try:
-            self.flight_list.clear()
-            for flight, _ in self.flights_with_history:
-                item = QListWidgetItem(flight_label(flight))
-                item.setData(Qt.ItemDataRole.UserRole, flight.track_id)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked)
-                self.flight_list.addItem(item)
-        finally:
-            self.flight_list.blockSignals(False)
-        self.apply_flight_filter(self.flight_filter.text())
         has_flights = bool(self.flights_with_history)
         self.flight_filter.setEnabled(has_flights)
         self.select_all_button.setEnabled(has_flights)
@@ -1483,15 +1496,21 @@ class FlightWindow(QMainWindow):
         self.render_playback_frame(fit=fit)
 
     def render_playback_frame(self, fit: bool = False) -> None:
+        active_flights = [
+            flight
+            for flight, _ in self.flights_with_history
+            if flight_is_active(
+                self.playback_points.get(flight.track_id, []),
+                self.current_frame,
+            )
+        ]
+        self._sync_flight_list(active_flights)
         selected_ids = {flight.track_id for flight, _ in self.selected_flights()}
         visible_flights: list[tuple[Flight, list[TrackPoint]]] = []
         for flight, _ in self.flights_with_history:
             points = self.playback_points.get(flight.track_id, [])
             frame_indices = self.playback_frame_indices.get(flight.track_id, [])
-            is_active = bool(
-                points
-                and points[0][0] <= self.current_frame <= points[-1][0]
-            )
+            is_active = flight_is_active(points, self.current_frame)
             point_count = bisect_right(frame_indices, self.current_frame)
             visible_points = (
                 [point for _, point in points[:point_count]]
@@ -1513,6 +1532,52 @@ class FlightWindow(QMainWindow):
             self.map_view.fit_to_flights(selected_ids, history_points)
         self.update_playback_markers()
         self.update_timeline_label()
+
+    def _sync_flight_list(self, active_flights: list[Flight]) -> None:
+        for index in range(self.flight_list.count()):
+            item = self.flight_list.item(index)
+            track_id = item.data(Qt.ItemDataRole.UserRole)
+            self._flight_visibility[track_id] = (
+                item.checkState() == Qt.CheckState.Checked
+            )
+
+        active_ids = [flight.track_id for flight in active_flights]
+        current_ids = [
+            self.flight_list.item(index).data(Qt.ItemDataRole.UserRole)
+            for index in range(self.flight_list.count())
+        ]
+        if current_ids == active_ids:
+            self.apply_flight_filter(self.flight_filter.text())
+            return
+
+        selected_id = (
+            self.flight_list.currentItem().data(Qt.ItemDataRole.UserRole)
+            if self.flight_list.currentItem() is not None
+            else None
+        )
+        self.flight_list.blockSignals(True)
+        try:
+            self.flight_list.clear()
+            selected_item = None
+            for flight in active_flights:
+                item = QListWidgetItem(flight_label(flight))
+                item.setData(Qt.ItemDataRole.UserRole, flight.track_id)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.CheckState.Checked
+                    if self._flight_visibility.get(flight.track_id, True)
+                    else Qt.CheckState.Unchecked
+                )
+                self.flight_list.addItem(item)
+                if flight.track_id == selected_id:
+                    selected_item = item
+            self.apply_flight_filter(self.flight_filter.text())
+            self.flight_list.setCurrentItem(selected_item)
+        finally:
+            self.flight_list.blockSignals(False)
+
+        if selected_id is not None and selected_id not in active_ids:
+            self.map_view.select_aircraft(None)
 
     def update_playback_markers(self) -> None:
         positions: dict[str, tuple[TrackPoint, float | None]] = {}
@@ -1766,10 +1831,7 @@ class FlightWindow(QMainWindow):
         flight, points = entry
         lines = [flight.callsign or "Sense indicatiu", flight.track_id]
         playback_points = self.playback_points.get(track_id, [])
-        is_active = bool(
-            playback_points
-            and playback_points[0][0] <= self.current_frame <= playback_points[-1][0]
-        )
+        is_active = flight_is_active(playback_points, self.current_frame)
         position = self._current_positions.get(track_id)
         if not is_active or position is None:
             lines.append("No actiu en l'instant actual")

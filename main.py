@@ -658,6 +658,7 @@ def filter_messages_to_region(
                 if field.item.item_type in identity_types
             }
             aircraft_id = _region_aircraft_id(message.category, identity_items)
+            was_in_region = aircraft_id in aircraft_in_region
 
             if (
                 message.category == CategoryMessage.CAT021
@@ -678,7 +679,9 @@ def filter_messages_to_region(
                         else:
                             aircraft_in_region.discard(aircraft_id)
 
-            if aircraft_id in aircraft_in_region:
+            if aircraft_id in aircraft_in_region or (
+                message.category == CategoryMessage.CAT021 and was_in_region
+            ):
                 filtered_records.append(record)
 
         if filtered_records:
@@ -868,6 +871,7 @@ def decode_records_message(
                 identity_items[item_type] = decode_fn(data[item_start:item_end])
 
         aircraft_id = _region_aircraft_id(category, identity_items)
+        was_in_region = aircraft_id in aircraft_in_region
         if category == CategoryMessage.CAT021 and aircraft_id is not None:
             position = identity_items.get(DataItemType.I021_131)
             if position is not None:
@@ -882,7 +886,9 @@ def decode_records_message(
                     else:
                         aircraft_in_region.discard(aircraft_id)
 
-        if aircraft_id not in aircraft_in_region:
+        if aircraft_id not in aircraft_in_region and not (
+            category == CategoryMessage.CAT021 and was_in_region
+        ):
             continue
 
         fields = []
