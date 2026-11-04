@@ -572,24 +572,14 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     try:
         messages: list[AsterixMessage] = []
         aircraft_in_region: set[str] = set()
-        offset = 0
-        data_len = len(data)
-
-        while offset + MIN_MESSAGE_LENGTH <= data_len:
-            length = (data[offset + 1] << 8) | data[offset + 2]
-            if length < MIN_MESSAGE_LENGTH or offset + length > data_len:
-                # Longitud invàlida o missatge truncat: no es pot confiar en
-                # el que queda, s'ignora i s'atura la lectura.
-                break
-            end = offset + length
-            category_value = data[offset]
-            if category_value in CATEGORY_VALUES:
-                message = decode_asterix_message(
-                    data, offset, end, aircraft_in_region
+        with ProcessPoolExecutor() as executor:
+            decoded_chunks = executor.map(
+                decode_message_chunk, iter_asterix_chunks(data)
+            )
+            for chunk in decoded_chunks:
+                messages.extend(
+                    filter_messages_to_region(chunk, aircraft_in_region)
                 )
-                if message.records:
-                    messages.append(message)
-            offset = end
 
         return messages
     finally:
@@ -646,6 +636,56 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+def filter_messages_to_region(
+    messages: list[AsterixMessage], aircraft_in_region: set[str]
+) -> list[AsterixMessage]:
+    filtered_messages: list[AsterixMessage] = []
+
+    for message in messages:
+        filtered_records: list[DataRecord] = []
+        identity_types = (
+            CAT021_REGION_IDENTITY_ITEMS
+            if message.category == CategoryMessage.CAT021
+            else CAT048_REGION_IDENTITY_ITEMS
+        )
+
+        for record in message.records:
+            identity_items = {
+                field.item.item_type: field.item
+                for field in record.fields
+                if field.item.item_type in identity_types
+            }
+            aircraft_id = _region_aircraft_id(message.category, identity_items)
+
+            if (
+                message.category == CategoryMessage.CAT021
+                and aircraft_id is not None
+            ):
+                position = identity_items.get(DataItemType.I021_131)
+                if position is not None:
+                    values = {
+                        field.name: field.content for field in position.content
+                    }
+                    latitude = values.get("LATITUDE")
+                    longitude = values.get("LONGITUDE")
+                    if isinstance(latitude, (int, float)) and isinstance(
+                        longitude, (int, float)
+                    ):
+                        if is_inside_region(latitude, longitude):
+                            aircraft_in_region.add(aircraft_id)
+                        else:
+                            aircraft_in_region.discard(aircraft_id)
+
+            if aircraft_id in aircraft_in_region:
+                filtered_records.append(record)
+
+        if filtered_records:
+            message.records = filtered_records
+            filtered_messages.append(message)
+
+    return filtered_messages
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
