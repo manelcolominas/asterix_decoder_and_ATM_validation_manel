@@ -15,6 +15,11 @@ from typing import Any
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 
+from project_logging import get_project_logger
+
+
+logger = get_project_logger("decoding_filtering")
+
 class AsterixMessage:
     __slots__ = ("category", "length", "records")
 
@@ -397,7 +402,7 @@ def run_app():
     # binary_file_path = Path("inputs") / "asterix_radar.ast" # cat048
     # binary_file_path = Path("inputs") / "asterix_adsb.ast" # cat021
     binary_file_path = Path("inputs") / "asterix_combinado.ast" # cat048 + cat021
-    print(f"Running pipeline for file: {binary_file_path}")
+    logger.info("Running pipeline for file: %s", binary_file_path)
     asterix_messages = run_pipeline(binary_file_path)
     return asterix_messages
 
@@ -405,10 +410,21 @@ def run_app():
 def run_pipeline(
     binary_file_path: Path, filter_to_region: bool = False
 ) -> list[AsterixMessage]:
+    logger.info(
+        "Inici de descodificació: fitxer=%s, filtre_regió=%s",
+        binary_file_path,
+        filter_to_region,
+    )
     data = read_asterix_messages_bytes(binary_file_path)
+    logger.info("Fitxer llegit: %d bytes", len(data))
     if filter_to_region:
-        return decode_asterix_messages_in_region(data)
-    asterix_messages = decode_asterix_messages(data)
+        asterix_messages = decode_asterix_messages_in_region(data)
+    else:
+        asterix_messages = decode_asterix_messages(data)
+    logger.info(
+        "Fi de descodificació: %d missatges resultants",
+        len(asterix_messages),
+    )
     return asterix_messages
 
 
@@ -574,15 +590,33 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     try:
         messages: list[AsterixMessage] = []
         aircraft_in_region: set[str] = set()
+        chunk_count = 0
+        decoded_message_count = 0
         with ProcessPoolExecutor() as executor:
             decoded_chunks = executor.map(
                 decode_message_chunk, iter_asterix_chunks(data)
             )
             for chunk in decoded_chunks:
-                messages.extend(
-                    filter_messages_to_region(chunk, aircraft_in_region)
+                chunk_count += 1
+                decoded_message_count += len(chunk)
+                filtered_chunk = filter_messages_to_region(
+                    chunk, aircraft_in_region
+                )
+                messages.extend(filtered_chunk)
+                logger.debug(
+                    "Bloc %d: %d missatges descodificats, %d conservats",
+                    chunk_count,
+                    len(chunk),
+                    len(filtered_chunk),
                 )
 
+        logger.info(
+            "Filtratge completat: %d blocs, %d missatges descodificats, "
+            "%d conservats",
+            chunk_count,
+            decoded_message_count,
+            len(messages),
+        )
         return messages
     finally:
         if gc_was_enabled:
@@ -644,6 +678,8 @@ def filter_messages_to_region(
     messages: list[AsterixMessage], aircraft_in_region: set[str]
 ) -> list[AsterixMessage]:
     filtered_messages: list[AsterixMessage] = []
+    kept_record_count = 0
+    discarded_record_count = 0
 
     for message in messages:
         filtered_records: list[DataRecord] = []
@@ -653,12 +689,13 @@ def filter_messages_to_region(
             else CAT048_REGION_IDENTITY_ITEMS
         )
 
-        for record in message.records:
+        for record_number, record in enumerate(message.records, start=1):
             identity_items = {
                 field.item.item_type: field.item
                 for field in record.fields
                 if field.item.item_type in identity_types
             }
+
             if message.category == CategoryMessage.CAT048:
                 report_descriptor = identity_items.get(DataItemType.I048_020)
                 report_type = (
@@ -673,7 +710,14 @@ def filter_messages_to_region(
                     if report_descriptor is not None
                     else None
                 )
+
                 if not is_cat048_aircraft_report(report_type):
+                    logger.debug(
+                        f"DESCARTAT CAT{message.category}, registre "
+                        f"{record_number}: el tipus d'informe CAT048 "
+                        f"({report_type}) no és d'aeronau."
+                    )
+                    discarded_record_count += 1
                     continue
 
             aircraft_id = _region_aircraft_id(message.category, identity_items)
@@ -686,12 +730,14 @@ def filter_messages_to_region(
                 position = identity_items.get(
                     DataItemType.I021_131
                 ) or identity_items.get(DataItemType.I021_130)
+
                 if position is not None:
                     values = {
                         field.name: field.content for field in position.content
                     }
                     latitude = values.get("LATITUDE")
                     longitude = values.get("LONGITUDE")
+
                     if isinstance(latitude, (int, float)) and isinstance(
                         longitude, (int, float)
                     ):
@@ -699,24 +745,62 @@ def filter_messages_to_region(
                             aircraft_in_region.add(aircraft_id)
                         else:
                             aircraft_in_region.discard(aircraft_id)
-            elif message.category == CategoryMessage.CAT048 and aircraft_id is not None:
+
+            elif (
+                message.category == CategoryMessage.CAT048
+                and aircraft_id is not None
+            ):
                 coordinates = _cat048_position(identity_items)
+
                 if coordinates is not None:
                     if is_inside_region(*coordinates):
                         aircraft_in_region.add(aircraft_id)
                     else:
                         aircraft_in_region.discard(aircraft_id)
 
-            if aircraft_id in aircraft_in_region or (
+            keep_record = aircraft_id in aircraft_in_region or (
                 message.category
                 in (CategoryMessage.CAT021, CategoryMessage.CAT048)
                 and was_in_region
-            ):
+            )
+
+            if keep_record:
+                if aircraft_id in aircraft_in_region:
+                    reason = "l'aeronau és dins la regió"
+                else:
+                    reason = "l'aeronau ja havia estat dins la regió"
+
+                logger.debug(
+                    f"CONSERVAT CAT{message.category}, registre "
+                    f"{record_number}: {reason}; identificador={aircraft_id}."
+                )
                 filtered_records.append(record)
+                kept_record_count += 1
+            else:
+                logger.debug(
+                    f"DESCARTAT CAT{message.category}, registre "
+                    f"{record_number}: l'aeronau no és dins la regió "
+                    f"ni hi havia estat abans; identificador={aircraft_id}."
+                )
+                discarded_record_count += 1
 
         if filtered_records:
             message.records = filtered_records
             filtered_messages.append(message)
+        else:
+            logger.debug(
+                f"DESCARTAT missatge CAT{message.category}: "
+                "no contenia cap registre conservat."
+            )
+
+    logger.debug(
+        "Filtratge de bloc: %d missatges d'entrada, %d de sortida, "
+        "%d registres conservats, %d descartats",
+        len(messages),
+        len(filtered_messages),
+        kept_record_count,
+        discarded_record_count,
+    )
 
     return filtered_messages
 
@@ -2212,4 +2296,4 @@ if __name__ == "__main__":
     start_time =  time.perf_counter()
     run_app()
     end_time =  time.perf_counter()
-    print(f"Execution time: {end_time - start_time} seconds")
+    logger.info("Temps d'execució: %.3f segons", end_time - start_time)

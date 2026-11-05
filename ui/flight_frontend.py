@@ -88,6 +88,7 @@ from main import (
     is_inside_region,
     run_pipeline,
 )
+from project_logging import get_project_logger
 
 
 COLORS = [
@@ -101,6 +102,8 @@ COLORS = [
     "#6c757d",
 ]
 
+
+simulation_logger = get_project_logger("simulation")
 
 class AsterixDecodeWorker(QObject):
     succeeded = Signal(object, object, object, float)
@@ -848,7 +851,7 @@ class FlightWindow(QMainWindow):
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
 
-        ###### PRINT DEBUG FLIGHTS
+        ###### DEBUG FLIGHTS
         self._debug_track_ids = {"icao:4CA739", "icao:4D2242", "icao:4D2265"}
         self._debug_last_frame = None
         #####
@@ -1013,6 +1016,12 @@ class FlightWindow(QMainWindow):
         self.play_button.setMinimumWidth(120)
         self.play_button.clicked.connect(self.toggle_playback)
         playback_controls.addWidget(self.play_button)
+        self.reset_playback_button = QPushButton("Reinicia")
+        self.reset_playback_button.setToolTip(
+            "Atura la simulació i torna al primer fotograma"
+        )
+        self.reset_playback_button.clicked.connect(self.reset_playback)
+        playback_controls.addWidget(self.reset_playback_button)
         self.next_frame_button = QPushButton("»")
         self.next_frame_button.setToolTip(
             "Endavant 1 punt (→) · Maj: 10 punts · Ctrl: 30 punts"
@@ -1552,6 +1561,7 @@ class FlightWindow(QMainWindow):
         if selected_id is not None and selected_id not in active_ids:
             self.map_view.select_aircraft(None)
 
+
     def update_playback_markers(self) -> None:
         positions: dict[str, tuple[TrackPoint, float | None]] = {}
         for track_id, points in self.playback_points.items():
@@ -1604,7 +1614,6 @@ class FlightWindow(QMainWindow):
             positions[track_id] = (point, heading)
 
 
-        ###### PRINT DEBUG FLIGTHS
         debug_start_seconds = 4 * 3600 + 40 * 60  # 04:40:00
         debug_end_seconds = 4 * 3600 + 50 * 60    # 04:50:00
 
@@ -1625,7 +1634,7 @@ class FlightWindow(QMainWindow):
                 for track_id in self._debug_track_ids:
                     position_data = positions.get(track_id)
                     if position_data is None:
-                        print(
+                        simulation_logger.debug(
                             f"[SIM] hora={debug_time_label} "
                             f"frame={self.current_frame} {track_id}: sense posició"
                         )
@@ -1657,7 +1666,7 @@ class FlightWindow(QMainWindow):
                         else "?"
                     )
 
-                    print(
+                    simulation_logger.debug(
                         f"[SIM] hora={debug_time_label} "
                         f"frame={self.current_frame} "
                         f"playback={self.playback_position:.2f} {track_id} "
@@ -1667,8 +1676,6 @@ class FlightWindow(QMainWindow):
                     )
 
                 self._debug_last_frame = self.current_frame
-        ######
-        
         self.map_view.update_playback_positions(positions)
         self._current_positions = positions
         self.update_selection_details()
@@ -1715,6 +1722,7 @@ class FlightWindow(QMainWindow):
         self.next_frame_button.setEnabled(has_frames)
         self.playback_speed_combo.setEnabled(has_frames)
         self.play_button.setEnabled(has_frames)
+        self.reset_playback_button.setEnabled(has_frames)
         self.play_button.setText("⏸ Pausa" if is_playing else "▶ Reprodueix")
 
     def set_playback_speed(self, index: int) -> None:
@@ -1744,6 +1752,26 @@ class FlightWindow(QMainWindow):
         self.playback_start_position = self.playback_position
         self.playback_clock.start()
         self.playback_timer.start()
+        simulation_logger.info(
+            "Inici de simulació: frame=%d, total_frames=%d, vols=%d, velocitat=%dx",
+            self.current_frame,
+            self.timeline_slider.maximum() + 1,
+            self.total_flights,
+            self.playback_speed,
+        )
+        self.update_playback_controls()
+
+    def reset_playback(self) -> None:
+        if not self.timeline_timestamps:
+            return
+        self.playback_timer.stop()
+        self.playback_position = 0.0
+        self.playback_start_position = 0.0
+        self.current_frame = 0
+        self.timeline_slider.blockSignals(True)
+        self.timeline_slider.setValue(0)
+        self.timeline_slider.blockSignals(False)
+        self.render_playback_frame()
         self.update_playback_controls()
 
     def advance_frame(self) -> None:
