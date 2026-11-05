@@ -210,8 +210,19 @@ def flight_is_active(
     )
 
 
+def flight_source_label(flight: Flight) -> str:
+    if flight.source_category == CategoryMessage.CAT021:
+        return "ADS-B"
+    if flight.source_category == CategoryMessage.CAT048:
+        return "Radar"
+    return "Desconegut"
+
+
 def flight_label(flight: Flight) -> str:
-    return f"{flight.callsign or 'Sense indicatiu'} · {flight.track_id}"
+    return (
+        f"{flight.callsign or 'Sense indicatiu'} · "
+        f"{flight.target_id or flight.track_id} · {flight_source_label(flight)}"
+    )
 
 
 def format_utc(timestamp: float) -> str:
@@ -221,7 +232,15 @@ def format_utc(timestamp: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d} UTC"
 
 
-def flight_color(index: int, flight_count: int) -> QColor:
+def flight_color(
+    index: int,
+    flight_count: int,
+    source_category: CategoryMessage | None = None,
+) -> QColor:
+    if source_category == CategoryMessage.CAT048:
+        return QColor("#2563eb")
+    if source_category == CategoryMessage.CAT021:
+        return QColor("#f97316")
     if flight_count <= len(COLORS):
         return QColor(COLORS[index])
     hue = round(index * 360 / flight_count) % 360
@@ -570,6 +589,10 @@ class FlightMap(QGraphicsView):
         marker = QGraphicsEllipseItem(-6, -6, 12, 12, marker_group)
         marker.setBrush(QBrush(color))
         marker.setPen(QPen(QColor("#ffffff"), 1.5))
+        if flight.source_category == CategoryMessage.CAT048:
+            marker.setPos(-4, 0)
+        elif flight.source_category == CategoryMessage.CAT021:
+            marker.setPos(4, 0)
         svg_path = aircraft_svg_path(flight)
         renderer = self._svg_renderers.get(svg_path)
         if renderer is None:
@@ -645,7 +668,7 @@ class FlightMap(QGraphicsView):
                     items.trail.setVisible(False)
                     items.marker_group.setVisible(False)
                 continue
-            color = flight_color(index, len(flights))
+            color = flight_color(index, len(flights), flight.source_category)
             signature = tuple((point.longitude, point.latitude) for point in history)
             if items is None or items.color != color:
                 if items is not None:
@@ -852,7 +875,11 @@ class FlightWindow(QMainWindow):
         self.current_frame = 0
 
         ###### DEBUG FLIGHTS
-        self._debug_track_ids = {"icao:4CA739", "icao:4D2242", "icao:4D2265"}
+        self._debug_track_ids = {
+            "icao:4CA739:CAT021",
+            "icao:4D2242:CAT021",
+            "icao:4D2265:CAT021",
+        }
         self._debug_last_frame = None
         #####
 
@@ -1001,6 +1028,12 @@ class FlightWindow(QMainWindow):
         self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
         controls.addWidget(self.labels_checkbox)
         controls.addStretch(1)
+        source_legend = QLabel(
+            '<span style="color:#2563eb">● Radar</span>&nbsp;&nbsp;'
+            '<span style="color:#f97316">● ADS-B</span>'
+        )
+        source_legend.setTextFormat(Qt.TextFormat.RichText)
+        controls.addWidget(source_legend)
         map_layout.addLayout(controls)
         map_layout.addWidget(self.map_view, 1)
 
@@ -1900,7 +1933,11 @@ class FlightWindow(QMainWindow):
             return
 
         flight, points = entry
-        lines = [flight.callsign or "Sense indicatiu", flight.track_id]
+        lines = [
+            flight.callsign or "Sense indicatiu",
+            flight.target_id or flight.track_id,
+            flight_source_label(flight),
+        ]
         playback_points = self.playback_points.get(track_id, [])
         is_active = flight_is_active(playback_points, self.current_frame)
         position = self._current_positions.get(track_id)

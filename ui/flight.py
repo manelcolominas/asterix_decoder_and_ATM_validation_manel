@@ -29,6 +29,8 @@ class Flight:
     position: TrackPoint | None = None
     last_seen: float | None = None
     history: list[TrackPoint] = field(default_factory=list)
+    target_id: str | None = None
+    source_category: CategoryMessage | None = None
 
 
 def get_item_values(record: DataRecord) -> dict[str, dict[str, Any]]:
@@ -100,13 +102,14 @@ def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
 
 
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
-    """Group decoded ASTERIX records by aircraft and retain their known positions.
+    """Group decoded ASTERIX records into source-specific aircraft tracks.
 
-    Prefer CAT021 positions for an aircraft when available, otherwise use
-    CAT048 slant polar positions converted using the BCN radar location.
+    CAT021 and CAT048 reports for the same aircraft remain separate so both
+    sensor positions can be shown at once. CAT048 slant polar positions are
+    converted using the BCN radar location.
     Records without a usable aircraft identity are skipped.
     """
-    flights_by_id: dict[str, Flight] = {}
+    flights_by_id: dict[tuple[CategoryMessage, str], Flight] = {}
 
     for message in messages:
         for record in message.records:
@@ -123,10 +126,15 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
             if track_id is None:
                 continue
 
-            flight = flights_by_id.get(track_id)
+            source_key = (message.category, track_id)
+            flight = flights_by_id.get(source_key)
             if flight is None:
-                flight = Flight(track_id=track_id)
-                flights_by_id[track_id] = flight
+                flight = Flight(
+                    track_id=f"{track_id}:{message.category.name}",
+                    target_id=track_id,
+                    source_category=message.category,
+                )
+                flights_by_id[source_key] = flight
 
             timestamp = get_timestamp(message.category, item_values)
             if timestamp is not None and math.isfinite(timestamp):
@@ -181,18 +189,6 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 flight.callsign = callsign.strip()
 
     for flight in flights_by_id.values():
-        cat021_positions = [
-            point
-            for point in flight.history
-            if point.source_category == CategoryMessage.CAT021
-            and math.isfinite(point.latitude)
-            and math.isfinite(point.longitude)
-            and -90 <= point.latitude <= 90
-            and -180 <= point.longitude <= 180
-        ]
-        if cat021_positions:
-            flight.history = cat021_positions
-
         flight.history.sort(
             key=lambda point: (
                 point.timestamp is None or not math.isfinite(point.timestamp),
