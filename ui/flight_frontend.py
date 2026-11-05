@@ -5,6 +5,7 @@ import math
 import sys
 import time
 import zlib
+from collections.abc import Callable
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,6 +104,11 @@ COLORS = [
 ]
 
 
+MAX_TRACK_GAP_SECONDS = 120.0
+MAX_TRACK_SPEED_METERS_PER_SECOND = 400.0
+MAX_UNTIMED_TRACK_STEP_METERS = 1_000.0
+
+
 simulation_logger = get_project_logger("simulation")
 
 class AsterixDecodeWorker(QObject):
@@ -197,6 +203,7 @@ def valid_history(flight: Flight, filter_to_region: bool = False) -> list[TrackP
         and math.isfinite(point.longitude)
         and -90 <= point.latitude <= 90
         and -180 <= point.longitude <= 180
+        and (point.latitude != 0 or point.longitude != 0)
         and (not filter_to_region or is_inside_region(point.latitude, point.longitude))
     ]
 
@@ -349,14 +356,128 @@ def track_heading(history: list[TrackPoint]) -> float | None:
     return math.degrees(math.atan2(y, x)) % 360
 
 
+def track_signature(
+    history: list[TrackPoint],
+) -> tuple[tuple[float | None, float, float], ...]:
+    return tuple(
+        (point.timestamp, point.longitude, point.latitude)
+        for point in history
+    )
+
+
+def track_gap_exceeded(
+    previous_timestamp: float | None,
+    timestamp: float | None,
+) -> bool:
+    if previous_timestamp is None or timestamp is None:
+        return False
+    elapsed = timestamp - previous_timestamp
+    return elapsed < 0 or elapsed > MAX_TRACK_GAP_SECONDS
+
+
+def track_points_discontinuous(
+    previous: TrackPoint,
+    following: TrackPoint,
+) -> bool:
+    if track_gap_exceeded(previous.timestamp, following.timestamp):
+        return True
+
+    latitude1 = math.radians(previous.latitude)
+    latitude2 = math.radians(following.latitude)
+    latitude_delta = latitude2 - latitude1
+    longitude_delta = math.radians(following.longitude - previous.longitude)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(latitude1)
+        * math.cos(latitude2)
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    distance = 2 * EARTH_RADIUS_METERS * math.asin(
+        math.sqrt(min(1.0, haversine))
+    )
+
+    if not math.isfinite(distance):
+        return True
+    if previous.timestamp is None or following.timestamp is None:
+        return distance > MAX_UNTIMED_TRACK_STEP_METERS
+    elapsed = following.timestamp - previous.timestamp
+    if not math.isfinite(elapsed) or elapsed <= 0:
+        return distance > MAX_UNTIMED_TRACK_STEP_METERS
+    return distance / elapsed > MAX_TRACK_SPEED_METERS_PER_SECOND
+
+
+def interpolate_track_point(
+    previous: TrackPoint,
+    following: TrackPoint,
+    fraction: float,
+) -> TrackPoint:
+    if track_points_discontinuous(previous, following):
+        return previous
+    return TrackPoint(
+        timestamp=(
+            previous.timestamp
+            + fraction * (following.timestamp - previous.timestamp)
+            if previous.timestamp is not None
+            and following.timestamp is not None
+            else previous.timestamp
+        ),
+        latitude=previous.latitude
+        + fraction * (following.latitude - previous.latitude),
+        longitude=previous.longitude
+        + fraction * (following.longitude - previous.longitude),
+        altitude=(
+            previous.altitude
+            + fraction * (following.altitude - previous.altitude)
+            if previous.altitude is not None
+            and following.altitude is not None
+            else previous.altitude
+        ),
+    )
+
+
+def append_track_points(path, previous, points, project):
+    for point in points:
+        position = project(point.longitude, point.latitude)
+        if not (math.isfinite(position.x()) and math.isfinite(position.y())):
+            continue
+        previous_point = (
+            TrackPoint(timestamp=previous[0], longitude=previous[1], latitude=previous[2])
+            if previous is not None else None
+        )
+        # elementCount()==0 evita el moveTo(0,0) implícit de Qt
+        if (path.elementCount() == 0 or previous_point is None
+                or track_points_discontinuous(previous_point, point)):
+            path.moveTo(position)
+        else:
+            path.lineTo(position)
+        previous = (point.timestamp, point.longitude, point.latitude)
+
+def make_track_path(
+    history: list[TrackPoint],
+    project: Callable[[float, float], QPointF],
+) -> QPainterPath:
+    path = QPainterPath()
+    if history:
+        first = history[0]
+        path.moveTo(project(first.longitude, first.latitude))
+        append_track_points(
+            path,
+            (first.timestamp, first.longitude, first.latitude),
+            history[1:],
+            project,
+        )
+    return path
+
+
 @dataclass
 class FlightItems:
     trail: QGraphicsPathItem
+    live_trail: QGraphicsPathItem
     marker_group: QGraphicsItemGroup
     marker: QGraphicsEllipseItem
     aircraft_icon: QGraphicsSvgItem
     label: QGraphicsSimpleTextItem
-    history_signature: tuple[tuple[float, float], ...]
+    history_signature: tuple[tuple[float | None, float, float], ...]
     color: QColor
 
 
@@ -576,12 +697,13 @@ class FlightMap(QGraphicsView):
         return current
 
     def create_flight_items(self, flight: Flight, history: list[TrackPoint], color: QColor, playback: bool) -> FlightItems:
-        path = QPainterPath()
-        path.moveTo(self.project(history[0].longitude, history[0].latitude))
-        for point in history[1:]:
-            path.lineTo(self.project(point.longitude, point.latitude))
-        trail = self.map_scene.addPath(path,QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        path = make_track_path(history, self.project)
+        trail_pen = QPen(color, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        trail_pen.setCosmetic(True)
+        trail = self.map_scene.addPath(path, trail_pen)
         trail.setZValue(1)
+        live_trail = self.map_scene.addPath(QPainterPath(), trail_pen)
+        live_trail.setZValue(1.1)
 
         marker_group = QGraphicsItemGroup()
         marker_group.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
@@ -622,11 +744,12 @@ class FlightMap(QGraphicsView):
 
         items = FlightItems(
             trail=trail,
+            live_trail=live_trail,
             marker_group=marker_group,
             marker=marker,
             aircraft_icon=aircraft_icon,
             label=label,
-            history_signature=tuple((point.longitude, point.latitude) for point in history),
+            history_signature=track_signature(history),
             color=color,
         )
         self.update_flight_items(items, flight, history, playback)
@@ -646,6 +769,7 @@ class FlightMap(QGraphicsView):
         items.marker_group.setToolTip("\n".join(details))
         items.marker_group.setData(0, flight.track_id)
         items.trail.setData(0, flight.track_id)
+        items.live_trail.setData(0, flight.track_id)
         items.marker.setPen(
             QPen(
                 QColor("#facc15") if flight.track_id == self._selected_aircraft else QColor("#ffffff"),
@@ -658,6 +782,7 @@ class FlightMap(QGraphicsView):
         for removed_id in self._flight_items.keys() - flight_ids:
             items = self._flight_items.pop(removed_id)
             self.map_scene.removeItem(items.trail)
+            self.map_scene.removeItem(items.live_trail)
             self.map_scene.removeItem(items.marker_group)
 
         for index, (flight, history) in enumerate(flights):
@@ -666,13 +791,15 @@ class FlightMap(QGraphicsView):
             if not history:
                 if items is not None:
                     items.trail.setVisible(False)
+                    items.live_trail.setVisible(False)
                     items.marker_group.setVisible(False)
                 continue
             color = flight_color(index, len(flights), flight.source_category)
-            signature = tuple((point.longitude, point.latitude) for point in history)
+            signature = track_signature(history)
             if items is None or items.color != color:
                 if items is not None:
                     self.map_scene.removeItem(items.trail)
+                    self.map_scene.removeItem(items.live_trail)
                     self.map_scene.removeItem(items.marker_group)
                 items = self.create_flight_items(
                     flight,
@@ -688,24 +815,24 @@ class FlightMap(QGraphicsView):
                     and signature[: len(items.history_signature)]
                     == items.history_signature
                 ):
-                    path = items.trail.path()
                     new_points = history[len(items.history_signature) :]
-                    for point in new_points:
-                        path.lineTo(self.project(point.longitude, point.latitude))
-                else:
-                    path = QPainterPath()
-                    path.moveTo(
-                        self.project(history[0].longitude, history[0].latitude)
+                    path = items.trail.path()
+                    append_track_points(
+                        path,
+                        items.history_signature[-1]
+                        if items.history_signature
+                        else None,
+                        new_points,
+                        self.project,
                     )
-                    for point in history[1:]:
-                        path.lineTo(
-                            self.project(point.longitude, point.latitude)
-                        )
+                else:
+                    path = make_track_path(history, self.project)
                 items.trail.setPath(path)
                 items.history_signature = signature
             self.update_flight_items(items, flight, history, playback)
             visible = visible_ids is None or track_id in visible_ids
             items.trail.setVisible(visible)
+            items.live_trail.setVisible(visible)
             items.marker_group.setVisible(visible)
 
         if self._selected_aircraft not in flight_ids:
@@ -751,12 +878,27 @@ class FlightMap(QGraphicsView):
         for track_id, items in self._flight_items.items():
             if track_id not in positions:
                 items.trail.setVisible(False)
+                items.live_trail.setVisible(False)
                 items.marker_group.setVisible(False)
 
         for track_id, (point, heading) in positions.items():
             items = self._flight_items.get(track_id)
             if items is None or not items.marker_group.isVisible():
                 continue
+            live_path = QPainterPath()
+            if items.history_signature:
+                timestamp, longitude, latitude = items.history_signature[-1]
+                previous = TrackPoint(
+                    timestamp=timestamp,
+                    longitude=longitude,
+                    latitude=latitude,
+                )
+                if not track_points_discontinuous(previous, point):
+                    live_path.moveTo(self.project(longitude, latitude))
+                    live_path.lineTo(
+                        self.project(point.longitude, point.latitude)
+                    )
+            items.live_trail.setPath(live_path)
             items.marker_group.setPos(self.project(point.longitude, point.latitude))
             if heading is not None:
                 items.aircraft_icon.setRotation(heading)
@@ -771,10 +913,10 @@ class FlightMap(QGraphicsView):
             [(point.longitude, point.latitude) for point in history_points]
             if history_points is not None
             else [
-                point
+                (longitude, latitude)
                 for track_id, items in self._flight_items.items()
                 if visible_ids is None or track_id in visible_ids
-                for point in items.history_signature
+                for _, longitude, latitude in items.history_signature
             ]
         )
         if points:
@@ -1610,29 +1752,17 @@ class FlightWindow(QMainWindow):
             heading = None
             if point_index < len(points):
                 next_frame, following = points[point_index]
-                if next_frame > previous_frame:
+                if next_frame > previous_frame and not track_points_discontinuous(
+                    previous,
+                    following,
+                ):
                     fraction = (self.playback_position - previous_frame) / (
                         next_frame - previous_frame
                     )
-                    point = TrackPoint(
-                        timestamp=(
-                            previous.timestamp
-                            + fraction * (following.timestamp - previous.timestamp)
-                            if previous.timestamp is not None
-                            and following.timestamp is not None
-                            else previous.timestamp
-                        ),
-                        latitude=previous.latitude
-                        + fraction * (following.latitude - previous.latitude),
-                        longitude=previous.longitude
-                        + fraction * (following.longitude - previous.longitude),
-                        altitude=(
-                            previous.altitude
-                            + fraction * (following.altitude - previous.altitude)
-                            if previous.altitude is not None
-                            and following.altitude is not None
-                            else previous.altitude
-                        ),
+                    point = interpolate_track_point(
+                        previous,
+                        following,
+                        fraction,
                     )
                     heading = track_heading([previous, following])
                 else:
@@ -1641,9 +1771,9 @@ class FlightWindow(QMainWindow):
                 point = previous
 
             if heading is None and point_index > 1:
-                heading = track_heading(
-                    [points[point_index - 2][1], previous]
-                )
+                preceding = points[point_index - 2][1]
+                if not track_points_discontinuous(preceding, previous):
+                    heading = track_heading([preceding, previous])
             positions[track_id] = (point, heading)
 
 
@@ -1781,7 +1911,7 @@ class FlightWindow(QMainWindow):
             self.timeline_slider.blockSignals(True)
             self.timeline_slider.setValue(0)
             self.timeline_slider.blockSignals(False)
-            self.render_playback_frame()
+        self.render_playback_frame()
         self.playback_start_position = self.playback_position
         self.playback_clock.start()
         self.playback_timer.start()

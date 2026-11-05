@@ -1790,7 +1790,7 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
 
     mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
     fms_alt_ft = fms_alt_raw * 16
-    baro_pressure_mb = 1000 + (baro_pressure_raw * 0.1)
+    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
