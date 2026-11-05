@@ -1,3 +1,4 @@
+import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,7 @@ class TrackPoint:
     latitude: float
     longitude: float
     altitude: float | None = None
+    source_category: CategoryMessage | None = None
 
 @dataclass
 class Flight:
@@ -100,9 +102,9 @@ def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """Group decoded ASTERIX records by aircraft and retain their known positions.
 
-    CAT021 positions are geographic coordinates. CAT048 slant polar positions
-    are converted using the BCN radar location. Records without a usable aircraft
-    identity are skipped.
+    Prefer CAT021 positions for an aircraft when available, otherwise use
+    CAT048 slant polar positions converted using the BCN radar location.
+    Records without a usable aircraft identity are skipped.
     """
     flights_by_id: dict[str, Flight] = {}
 
@@ -127,8 +129,12 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 flights_by_id[track_id] = flight
 
             timestamp = get_timestamp(message.category, item_values)
-            if timestamp is not None:
-                flight.last_seen = timestamp
+            if timestamp is not None and math.isfinite(timestamp):
+                flight.last_seen = (
+                    timestamp
+                    if flight.last_seen is None
+                    else max(flight.last_seen, timestamp)
+                )
 
             latitude = longitude = None
             altitude = get_altitude(message.category, record)
@@ -162,6 +168,7 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                     latitude=latitude,
                     longitude=longitude,
                     altitude=altitude,
+                    source_category=message.category,
                 )
                 flight.position = point
                 flight.history.append(point)
@@ -172,5 +179,29 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 callsign = item_values.get("I048/240", {}).get("AIRCRAFT IDENTIFICATION")
             if isinstance(callsign, str) and callsign.strip():
                 flight.callsign = callsign.strip()
+
+    for flight in flights_by_id.values():
+        cat021_positions = [
+            point
+            for point in flight.history
+            if point.source_category == CategoryMessage.CAT021
+            and math.isfinite(point.latitude)
+            and math.isfinite(point.longitude)
+            and -90 <= point.latitude <= 90
+            and -180 <= point.longitude <= 180
+        ]
+        if cat021_positions:
+            flight.history = cat021_positions
+
+        flight.history.sort(
+            key=lambda point: (
+                point.timestamp is None or not math.isfinite(point.timestamp),
+                point.timestamp
+                if point.timestamp is not None and math.isfinite(point.timestamp)
+                else 0,
+            )
+        )
+        if flight.history:
+            flight.position = flight.history[-1]
 
     return list(flights_by_id.values())

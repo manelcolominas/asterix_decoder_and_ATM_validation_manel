@@ -119,13 +119,9 @@ class AsterixDecodeWorker(QObject):
             messages: list[AsterixMessage] = []
             for file_path in self.file_paths:
                 try:
-                    messages.extend(
-                        run_pipeline(file_path, self.filter_to_region)
-                    )
+                    messages.extend(run_pipeline(file_path, self.filter_to_region))
                 except Exception as error:
-                    raise RuntimeError(
-                        f"No s'ha pogut descodificar {file_path.name}: {error}"
-                    ) from error
+                    raise RuntimeError(f"No s'ha pogut descodificar {file_path.name}: {error}") from error
 
             columns = get_asterix_csv_columns(messages)
             flights = build_flights(messages)
@@ -142,12 +138,7 @@ class AsterixCsvWorker(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(
-        self,
-        messages: list[AsterixMessage],
-        columns: list[tuple[CategoryMessage, DataItemType, str]],
-        csv_path: Path,
-    ) -> None:
+    def __init__(self, messages: list[AsterixMessage], columns: list[tuple[CategoryMessage, DataItemType, str]], csv_path: Path) -> None:
         super().__init__()
         self.messages = messages
         self.columns = columns
@@ -156,9 +147,7 @@ class AsterixCsvWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            export_asterix_messages_csv(
-                self.messages, self.csv_path, self.columns
-            )
+            export_asterix_messages_csv(self.messages, self.csv_path, self.columns)
             self.succeeded.emit(self.csv_path.name)
         except Exception as error:
             self.failed.emit(str(error))
@@ -167,12 +156,7 @@ class AsterixCsvWorker(QObject):
 
 
 class AsterixMessagesTableModel(QAbstractTableModel):
-    def __init__(
-        self,
-        messages: list[AsterixMessage],
-        columns: list[tuple[CategoryMessage, DataItemType, str]],
-        parent: QWidget | None = None,
-    ) -> None:
+    def __init__(self, messages: list[AsterixMessage], columns: list[tuple[CategoryMessage, DataItemType, str]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.messages = messages
         self.columns = columns
@@ -186,11 +170,7 @@ class AsterixMessagesTableModel(QAbstractTableModel):
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.columns)
 
-    def data(
-        self,
-        index: QModelIndex,
-        role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> str | None:
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
         if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
             return None
 
@@ -199,18 +179,14 @@ class AsterixMessagesTableModel(QAbstractTableModel):
 
         message_row = index.row() - len(self.header_rows)
         if message_row != self._cached_message_row:
-            self._cached_values = format_asterix_csv_row(
-                self.messages[message_row], self.columns
-            )
+            self._cached_values = format_asterix_csv_row(self.messages[message_row], self.columns)
             self._cached_message_row = message_row
 
         value = self._cached_values[index.column()]
         return "" if value is None else str(value)
 
 
-def valid_history(
-    flight: Flight, filter_to_region: bool = False
-) -> list[TrackPoint]:
+def valid_history(flight: Flight, filter_to_region: bool = False) -> list[TrackPoint]:
     return [
         point
         for point in flight.history
@@ -218,15 +194,12 @@ def valid_history(
         and math.isfinite(point.longitude)
         and -90 <= point.latitude <= 90
         and -180 <= point.longitude <= 180
-        and (
-            not filter_to_region
-            or is_inside_region(point.latitude, point.longitude)
-        )
+        and (not filter_to_region or is_inside_region(point.latitude, point.longitude))
     ]
 
 
 def flight_is_active(
-    playback_points: list[tuple[int, TrackPoint]], frame: int
+    playback_points: list[tuple[int, TrackPoint]], frame: float
 ) -> bool:
     return bool(
         playback_points
@@ -334,9 +307,7 @@ def aircraft_svg_path(flight: Flight) -> Path:
     if not asset_path.is_file():
         asset_path = AIRCRAFT_SVG_PATH / model / "blueprint.svg"
     if not asset_path.is_file():
-        raise FileNotFoundError(
-            f"No hi ha cap icona d'avió per al model {model}: {asset_path}"
-        )
+        raise FileNotFoundError(f"No hi ha cap icona d'avió per al model {model}: {asset_path}")
     return asset_path
 
 
@@ -352,10 +323,7 @@ def track_heading(history: list[TrackPoint]) -> float | None:
         return None
 
     y = math.sin(longitude_delta) * math.cos(latitude2)
-    x = (
-        math.cos(latitude1) * math.sin(latitude2)
-        - math.sin(latitude1) * math.cos(latitude2) * math.cos(longitude_delta)
-    )
+    x = (math.cos(latitude1) * math.sin(latitude2) - math.sin(latitude1) * math.cos(latitude2) * math.cos(longitude_delta))
     return math.degrees(math.atan2(y, x)) % 360
 
 
@@ -401,39 +369,24 @@ class FlightMap(QGraphicsView):
         self._desired_tiles: set[tuple[int, int, int]] = set()
         self._tile_errors: dict[tuple[int, int, int], str] = {}
         self._network = QNetworkAccessManager(self)
-        self._tile_status = (
-            f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
-        )
+        self._tile_status = (f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals...")
         self._selected_aircraft: str | None = None
         self._labels_visible = True
         # Les finestres pare gestionen l'arrossegament de fitxers.
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
-        self.map_scene.setSceneRect(
-            QRectF(
-                -WORLD_HALF_WIDTH,
-                -WORLD_HALF_HEIGHT,
-                WORLD_HALF_WIDTH * 2,
-                WORLD_HALF_HEIGHT * 2,
-            )
-        )
+        self.map_scene.setSceneRect(QRectF(-WORLD_HALF_WIDTH,-WORLD_HALF_HEIGHT,WORLD_HALF_WIDTH * 2,WORLD_HALF_HEIGHT * 2))
         self.fit_to_flights()
 
     @staticmethod
     def project(longitude: float, latitude: float) -> QPointF:
         latitude = max(-MAX_MERCATOR_LATITUDE, min(MAX_MERCATOR_LATITUDE, latitude))
         x = EARTH_RADIUS_METERS * math.radians(longitude)
-        y = -EARTH_RADIUS_METERS * math.log(
-            math.tan(math.pi / 4 + math.radians(latitude) / 2)
-        )
+        y = -EARTH_RADIUS_METERS * math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
         return QPointF(x, y)
 
     def _refresh_satellite_tiles(self) -> None:
-        if (
-            not self._satellite_mode
-            or not self.viewport().width()
-            or not self.viewport().height()
-        ):
+        if (not self._satellite_mode or not self.viewport().width() or not self.viewport().height()):
             return
 
         visible_rect = self.mapToScene(self.viewport().rect()).boundingRect()
@@ -559,11 +512,7 @@ class FlightMap(QGraphicsView):
         self._update_tile_status()
         reply.deleteLater()
 
-    def _add_tile_item(
-        self,
-        key: tuple[int, int, int],
-        pixmap: QPixmap,
-    ) -> None:
+    def _add_tile_item(self, key: tuple[int, int, int], pixmap: QPixmap) -> None:
         zoom, tile_x, tile_y = key
         tile_size = 2 * WORLD_HALF_WIDTH / (1 << zoom)
         tile_item = QGraphicsPixmapItem(pixmap)
@@ -773,6 +722,11 @@ class FlightMap(QGraphicsView):
         self,
         positions: dict[str, tuple[TrackPoint, float | None]],
     ) -> None:
+        for track_id, items in self._flight_items.items():
+            if track_id not in positions:
+                items.trail.setVisible(False)
+                items.marker_group.setVisible(False)
+
         for track_id, (point, heading) in positions.items():
             items = self._flight_items.get(track_id)
             if items is None or not items.marker_group.isVisible():
@@ -786,11 +740,7 @@ class FlightMap(QGraphicsView):
             details.append(f"{point.latitude:.5f}°, {point.longitude:.5f}°")
             items.marker_group.setToolTip("\n".join(details))
 
-    def fit_to_flights(
-        self,
-        visible_ids: set[str] | None = None,
-        history_points: list[TrackPoint] | None = None,
-    ) -> None:
+    def fit_to_flights(self, visible_ids: set[str] | None = None, history_points: list[TrackPoint] | None = None) -> None:
         points = (
             [(point.longitude, point.latitude) for point in history_points]
             if history_points is not None
@@ -897,6 +847,12 @@ class FlightWindow(QMainWindow):
         self.playback_frame_indices: dict[str, list[int]] = {}
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
+
+        ###### PRINT DEBUG FLIGHTS
+        self._debug_track_ids = {"icao:4CA739", "icao:4D2242", "icao:4D2265"}
+        self._debug_last_frame = None
+        #####
+
         self.playback_position = 0.0
         self.playback_start_position = 0.0
         self.playback_speed = 1
@@ -1599,6 +1555,9 @@ class FlightWindow(QMainWindow):
     def update_playback_markers(self) -> None:
         positions: dict[str, tuple[TrackPoint, float | None]] = {}
         for track_id, points in self.playback_points.items():
+            if not flight_is_active(points, self.playback_position):
+                continue
+
             frame_indices = self.playback_frame_indices[track_id]
             point_index = bisect_right(frame_indices, self.playback_position)
             if point_index == 0:
@@ -1643,6 +1602,73 @@ class FlightWindow(QMainWindow):
                     [points[point_index - 2][1], previous]
                 )
             positions[track_id] = (point, heading)
+
+
+        ###### PRINT DEBUG FLIGTHS
+        debug_start_seconds = 4 * 3600 + 40 * 60  # 04:40:00
+        debug_end_seconds = 4 * 3600 + 50 * 60    # 04:50:00
+
+        debug_timestamp = (
+            self.timeline_timestamps[self.current_frame]
+            if self.current_frame < len(self.timeline_timestamps)
+            else None
+        )
+
+        if debug_timestamp is not None:
+            debug_time_seconds = int(debug_timestamp) % 86_400
+            debug_time_label = format_utc(debug_timestamp)
+
+            if (
+                debug_start_seconds <= debug_time_seconds <= debug_end_seconds
+                and self.current_frame != self._debug_last_frame
+            ):
+                for track_id in self._debug_track_ids:
+                    position_data = positions.get(track_id)
+                    if position_data is None:
+                        print(
+                            f"[SIM] hora={debug_time_label} "
+                            f"frame={self.current_frame} {track_id}: sense posició"
+                        )
+                        continue
+
+                    point, heading = position_data
+                    track_points = self.playback_points.get(track_id, [])
+                    point_index = bisect_right(
+                        self.playback_frame_indices.get(track_id, []),
+                        self.playback_position,
+                    )
+                    previous = (
+                        track_points[point_index - 1][1] if point_index else None
+                    )
+                    following = (
+                        track_points[point_index][1]
+                        if point_index < len(track_points)
+                        else None
+                    )
+
+                    previous_source = (
+                        previous.source_category.name
+                        if previous and previous.source_category
+                        else "?"
+                    )
+                    following_source = (
+                        following.source_category.name
+                        if following and following.source_category
+                        else "?"
+                    )
+
+                    print(
+                        f"[SIM] hora={debug_time_label} "
+                        f"frame={self.current_frame} "
+                        f"playback={self.playback_position:.2f} {track_id} "
+                        f"lat={point.latitude:.6f} lon={point.longitude:.6f} "
+                        f"alt={point.altitude} heading={heading}° "
+                        f"fonts={previous_source}->{following_source}"
+                    )
+
+                self._debug_last_frame = self.current_frame
+        ######
+        
         self.map_view.update_playback_positions(positions)
         self._current_positions = positions
         self.update_selection_details()
