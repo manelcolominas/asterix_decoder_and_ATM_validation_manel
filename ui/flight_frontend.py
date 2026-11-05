@@ -211,10 +211,40 @@ def valid_history(flight: Flight, filter_to_region: bool = False) -> list[TrackP
 def flight_is_active(
     playback_points: list[tuple[int, TrackPoint]], frame: float
 ) -> bool:
-    return bool(
-        playback_points
-        and playback_points[0][0] <= frame <= playback_points[-1][0]
-    )
+    """Un vol és actiu si el frame cau dins d'un tram continu de la seva traça.
+
+    Abans només es comprovava primer_frame <= frame <= últim_frame; si el vol
+    deixava de ser detectat (límit de cobertura/regió) i reapareixia més tard,
+    la icona es quedava congelada a l'últim punt durant tot el forat.
+    """
+    if not playback_points:
+        return False
+    if not playback_points[0][0] <= frame <= playback_points[-1][0]:
+        return False
+    frames = [item[0] for item in playback_points]
+    return playback_segment(playback_points, frames, frame) is not None
+
+
+def playback_segment(
+    playback_points: list[tuple[int, TrackPoint]],
+    frame_indices: list[int],
+    position: float,
+) -> tuple[int, TrackPoint | None, int | None] | None:
+    """Retorna (índex del punt previ, punt següent, frame següent) o None si el
+    vol no té posició vàlida en aquest instant (forat de detecció)."""
+    point_index = bisect_right(frame_indices, position)
+    if point_index == 0:
+        return None
+    previous_frame, previous = playback_points[point_index - 1]
+    if point_index >= len(playback_points):
+        # Just a l'últim punt: es mostra només en aquell frame exacte.
+        return (point_index, None, None) if position <= previous_frame + 1 else None
+    next_frame, following = playback_points[point_index]
+    if track_points_discontinuous(previous, following):
+        # Forat de detecció: la icona desapareix en lloc de quedar-se aturada.
+        # Es manté només el frame en què es veu l'últim punt del tram.
+        return (point_index, None, None) if position < previous_frame + 1 else None
+    return (point_index, following, next_frame)
 
 
 def flight_source_label(flight: Flight) -> str:
@@ -225,11 +255,44 @@ def flight_source_label(flight: Flight) -> str:
     return "Desconegut"
 
 
+def flight_source_visible(
+    flight: Flight, show_adsb: bool, show_radar: bool
+) -> bool:
+    if flight.source_category == CategoryMessage.CAT021:
+        return show_adsb
+    if flight.source_category == CategoryMessage.CAT048:
+        return show_radar
+    return True
+
+
 def flight_label(flight: Flight) -> str:
     return (
         f"{flight.callsign or 'Sense indicatiu'} · "
-        f"{flight.target_id or flight.track_id} · {flight_source_label(flight)}"
+        f"{flight.target_id or flight.track_id}"
     )
+
+
+def flight_label_track_ids(
+    flights: list[tuple[Flight, list[TrackPoint]]],
+    visible_ids: set[str] | None = None,
+) -> set[str]:
+    preferred_tracks: dict[str, tuple[int, str]] = {}
+    for flight, history in flights:
+        if not history or (
+            visible_ids is not None and flight.track_id not in visible_ids
+        ):
+            continue
+
+        identity = flight.target_id
+        if not identity and flight.callsign:
+            identity = f"callsign:{flight.callsign.strip().upper()}"
+        identity = identity or flight.track_id
+        priority = 0 if flight.source_category == CategoryMessage.CAT021 else 1
+        current = preferred_tracks.get(identity)
+        if current is None or priority < current[0]:
+            preferred_tracks[identity] = (priority, flight.track_id)
+
+    return {track_id for _, track_id in preferred_tracks.values()}
 
 
 def format_utc(timestamp: float) -> str:
@@ -515,6 +578,7 @@ class FlightMap(QGraphicsView):
         self._tile_status = (f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals...")
         self._selected_aircraft: str | None = None
         self._labels_visible = True
+        self._label_track_ids: set[str] = set()
         # Les finestres pare gestionen l'arrossegament de fitxers.
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
@@ -778,6 +842,7 @@ class FlightMap(QGraphicsView):
         )
 
     def set_flights(self,flights: list[tuple[Flight, list[TrackPoint]]], visible_ids: set[str] | None = None, fit: bool = False,playback: bool = False) -> None:
+        self._label_track_ids = flight_label_track_ids(flights, visible_ids)
         flight_ids = {flight.track_id for flight, _ in flights}
         for removed_id in self._flight_items.keys() - flight_ids:
             items = self._flight_items.pop(removed_id)
@@ -834,6 +899,9 @@ class FlightMap(QGraphicsView):
             items.trail.setVisible(visible)
             items.live_trail.setVisible(visible)
             items.marker_group.setVisible(visible)
+            items.label.setVisible(
+                self._labels_visible and track_id in self._label_track_ids
+            )
 
         if self._selected_aircraft not in flight_ids:
             self._selected_aircraft = None
@@ -854,8 +922,10 @@ class FlightMap(QGraphicsView):
 
     def set_labels_visible(self, visible: bool) -> None:
         self._labels_visible = visible
-        for items in self._flight_items.values():
-            items.label.setVisible(visible)
+        for track_id, items in self._flight_items.items():
+            items.label.setVisible(
+                visible and track_id in self._label_track_ids
+            )
 
     def center_on_aircraft(self, track_id: str) -> bool:
         items = self._flight_items.get(track_id)
@@ -1169,6 +1239,20 @@ class FlightWindow(QMainWindow):
         self.labels_checkbox.setChecked(True)
         self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
         controls.addWidget(self.labels_checkbox)
+        self.radar_checkbox = QCheckBox("Radar")
+        self.radar_checkbox.setChecked(True)
+        self.radar_checkbox.setToolTip(
+            "Mostra o amaga els vols detectats pel radar"
+        )
+        self.radar_checkbox.toggled.connect(self.update_map)
+        controls.addWidget(self.radar_checkbox)
+        self.adsb_checkbox = QCheckBox("ADS-B")
+        self.adsb_checkbox.setChecked(True)
+        self.adsb_checkbox.setToolTip(
+            "Mostra o amaga els vols rebuts per ADS-B"
+        )
+        self.adsb_checkbox.toggled.connect(self.update_map)
+        controls.addWidget(self.adsb_checkbox)
         controls.addStretch(1)
         source_legend = QLabel(
             '<span style="color:#2563eb">● Radar</span>&nbsp;&nbsp;'
@@ -1639,6 +1723,11 @@ class FlightWindow(QMainWindow):
             self.flight_by_id[track_id]
             for track_id in self.flight_by_id
             if track_id in selected_ids
+            and flight_source_visible(
+                self.flight_by_id[track_id][0],
+                self.adsb_checkbox.isChecked(),
+                self.radar_checkbox.isChecked(),
+            )
         ]
 
     def update_map(self, *_args: object, fit: bool = False) -> None:
@@ -1656,7 +1745,12 @@ class FlightWindow(QMainWindow):
         active_flights = [
             flight
             for flight, _ in self.flights_with_history
-            if flight_is_active(
+            if flight_source_visible(
+                flight,
+                self.adsb_checkbox.isChecked(),
+                self.radar_checkbox.isChecked(),
+            )
+            and flight_is_active(
                 self.playback_points.get(flight.track_id, []),
                 self.current_frame,
             )
@@ -1744,9 +1838,12 @@ class FlightWindow(QMainWindow):
                 continue
 
             frame_indices = self.playback_frame_indices[track_id]
-            point_index = bisect_right(frame_indices, self.playback_position)
-            if point_index == 0:
+            segment = playback_segment(
+                points, frame_indices, self.playback_position
+            )
+            if segment is None:
                 continue
+            point_index = segment[0]
 
             previous_frame, previous = points[point_index - 1]
             heading = None
