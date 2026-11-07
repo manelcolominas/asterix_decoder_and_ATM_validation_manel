@@ -209,7 +209,9 @@ def valid_history(flight: Flight, filter_to_region: bool = False) -> list[TrackP
 
 
 def flight_is_active(
-    playback_points: list[tuple[int, TrackPoint]], frame: float
+    playback_points: list[tuple[int, TrackPoint]],
+    frame: float,
+    frame_indices: list[int] | None = None,
 ) -> bool:
     """Un vol és actiu si el frame cau dins d'un tram continu de la seva traça.
 
@@ -221,8 +223,12 @@ def flight_is_active(
         return False
     if not playback_points[0][0] <= frame <= playback_points[-1][0]:
         return False
-    frames = [item[0] for item in playback_points]
-    return playback_segment(playback_points, frames, frame) is not None
+    indices = (
+        frame_indices
+        if frame_indices is not None
+        else [item[0] for item in playback_points]
+    )
+    return playback_segment(playback_points, indices, frame) is not None
 
 
 def playback_segment(
@@ -421,11 +427,11 @@ def track_heading(history: list[TrackPoint]) -> float | None:
 
 def track_signature(
     history: list[TrackPoint],
-) -> tuple[tuple[float | None, float, float], ...]:
-    return tuple(
+) -> list[tuple[float | None, float, float]]:
+    return [
         (point.timestamp, point.longitude, point.latitude)
         for point in history
-    )
+    ]
 
 
 def track_gap_exceeded(
@@ -540,7 +546,7 @@ class FlightItems:
     marker: QGraphicsEllipseItem
     aircraft_icon: QGraphicsSvgItem
     label: QGraphicsSimpleTextItem
-    history_signature: tuple[tuple[float | None, float, float], ...]
+    history_signature: list[tuple[float | None, float, float]]
     color: QColor
 
 
@@ -860,7 +866,6 @@ class FlightMap(QGraphicsView):
                     items.marker_group.setVisible(False)
                 continue
             color = flight_color(index, len(flights), flight.source_category)
-            signature = track_signature(history)
             if items is None or items.color != color:
                 if items is not None:
                     self.map_scene.removeItem(items.trail)
@@ -873,13 +878,8 @@ class FlightMap(QGraphicsView):
                     playback,
                 )
                 self._flight_items[track_id] = items
-            elif items.history_signature != signature:
-                if (
-                    playback
-                    and len(signature) > len(items.history_signature)
-                    and signature[: len(items.history_signature)]
-                    == items.history_signature
-                ):
+            elif playback and len(history) >= len(items.history_signature):
+                if len(history) > len(items.history_signature):
                     new_points = history[len(items.history_signature) :]
                     path = items.trail.path()
                     append_track_points(
@@ -890,10 +890,14 @@ class FlightMap(QGraphicsView):
                         new_points,
                         self.project,
                     )
-                else:
+                    items.history_signature.extend(track_signature(new_points))
+                    items.trail.setPath(path)
+            else:
+                signature = track_signature(history)
+                if items.history_signature != signature:
                     path = make_track_path(history, self.project)
-                items.trail.setPath(path)
-                items.history_signature = signature
+                    items.history_signature = signature
+                    items.trail.setPath(path)
             self.update_flight_items(items, flight, history, playback)
             visible = visible_ids is None or track_id in visible_ids
             items.trail.setVisible(visible)
@@ -1753,6 +1757,7 @@ class FlightWindow(QMainWindow):
             and flight_is_active(
                 self.playback_points.get(flight.track_id, []),
                 self.current_frame,
+                self.playback_frame_indices.get(flight.track_id, []),
             )
         ]
         self._sync_flight_list(active_flights)
@@ -1761,7 +1766,9 @@ class FlightWindow(QMainWindow):
         for flight, _ in self.flights_with_history:
             points = self.playback_points.get(flight.track_id, [])
             frame_indices = self.playback_frame_indices.get(flight.track_id, [])
-            is_active = flight_is_active(points, self.current_frame)
+            is_active = flight_is_active(
+                points, self.current_frame, frame_indices
+            )
             point_count = bisect_right(frame_indices, self.current_frame)
             visible_points = (
                 [point for _, point in points[:point_count]]
@@ -1834,10 +1841,12 @@ class FlightWindow(QMainWindow):
     def update_playback_markers(self) -> None:
         positions: dict[str, tuple[TrackPoint, float | None]] = {}
         for track_id, points in self.playback_points.items():
-            if not flight_is_active(points, self.playback_position):
+            frame_indices = self.playback_frame_indices[track_id]
+            if not flight_is_active(
+                points, self.playback_position, frame_indices
+            ):
                 continue
 
-            frame_indices = self.playback_frame_indices[track_id]
             segment = playback_segment(
                 points, frame_indices, self.playback_position
             )
@@ -2166,7 +2175,11 @@ class FlightWindow(QMainWindow):
             flight_source_label(flight),
         ]
         playback_points = self.playback_points.get(track_id, [])
-        is_active = flight_is_active(playback_points, self.current_frame)
+        is_active = flight_is_active(
+            playback_points,
+            self.current_frame,
+            self.playback_frame_indices.get(track_id, []),
+        )
         position = self._current_positions.get(track_id)
         if not is_active or position is None:
             lines.append("No actiu en l'instant actual")
