@@ -455,6 +455,8 @@ def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMes
 def _format_csv_value(value: Any) -> Any:
     if isinstance(value, (dict, list, tuple)):
         return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, float):
+        return str(value).replace(".", ",")
     return value
 
 
@@ -560,7 +562,7 @@ def export_asterix_messages_csv(
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
-        writer = csv.writer(csv_file)
+        writer = csv.writer(csv_file, delimiter=";")
         writer.writerows(get_asterix_csv_header_rows(columns))
 
         for message in asterix_messages:
@@ -2216,7 +2218,11 @@ def _region_aircraft_id(
     return None
 
 
-def calculate_qnh_corrected_altitude(category: CategoryMessage,record: DataRecord) -> float | None:
+def calculate_qnh_corrected_altitude(
+    category: CategoryMessage,
+    record: DataRecord,
+    qnh_hpa_override: float | None = None,
+) -> float | None:
     if category == CategoryMessage.CAT021:
         altitude_data = get_item_values(record, "I021/145")
         pressure_data = get_item_values(record, "I021/REF")
@@ -2244,13 +2250,18 @@ def calculate_qnh_corrected_altitude(category: CategoryMessage,record: DataRecor
     else:
         return None
 
+    if qnh_hpa_override is not None:
+        qnh_hpa = qnh_hpa_override
+
     if not isinstance(flight_level, (int, float)):
         return None
     if not isinstance(qnh_hpa, (int, float)):
         return None
 
     pressure_altitude_ft = flight_level * 100
-    return pressure_altitude_ft + (qnh_hpa - 1013.25) * 27
+    if pressure_altitude_ft >= 6000:
+        return pressure_altitude_ft
+    return pressure_altitude_ft + (qnh_hpa - 1013.25) * 30
 
 ######################  Item decoder lookup
 

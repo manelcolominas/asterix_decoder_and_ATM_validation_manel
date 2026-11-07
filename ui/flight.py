@@ -11,8 +11,14 @@ from main import (
     CategoryMessage,
     DataRecord,
     cat048_polar_to_wgs84,
+    calculate_qnh_corrected_altitude,
     is_cat048_aircraft_report,
 )
+
+
+STANDARD_QNH_HPA = 1013.25
+QNH_STANDARD_TOLERANCE_HPA = 0.051
+
 
 @dataclass
 class TrackPoint:
@@ -83,9 +89,10 @@ def get_timestamp(category: CategoryMessage, item_values: dict[str, dict[str, An
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
-
-    item_values = get_item_values(record)
+def get_indicated_altitude(
+    category: CategoryMessage,
+    item_values: dict[str, dict[str, Any]],
+) -> float | None:
     if category == CategoryMessage.CAT021:
         flight_level = item_values.get("I021/145", {}).get("FLIGHT LEVEL")
     elif category == CategoryMessage.CAT048:
@@ -101,6 +108,38 @@ def get_altitude(category: CategoryMessage, record: DataRecord) -> float | None:
     return None
 
 
+def get_qnh_hpa(
+    category: CategoryMessage,
+    item_values: dict[str, dict[str, Any]],
+) -> float | None:
+    if category == CategoryMessage.CAT021:
+        qnh_hpa = item_values.get("I021/REF", {}).get("BPS")
+    elif category == CategoryMessage.CAT048:
+        qnh_hpa = item_values.get("I048/250", {}).get("BAROMETRIC PRESSURE (mb)")
+    else:
+        return None
+    return qnh_hpa if isinstance(qnh_hpa, (int, float)) else None
+
+
+def get_altitude(
+    category: CategoryMessage,
+    record: DataRecord,
+    qnh_hpa_override: float | None = None,
+) -> float | None:
+    indicated_altitude_ft = get_indicated_altitude(
+        category, get_item_values(record)
+    )
+    if indicated_altitude_ft is None:
+        return None
+
+    corrected_altitude_ft = calculate_qnh_corrected_altitude(
+        category, record, qnh_hpa_override
+    )
+    if corrected_altitude_ft is not None:
+        return corrected_altitude_ft
+    return indicated_altitude_ft
+
+
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """Group decoded ASTERIX records into source-specific aircraft tracks.
 
@@ -110,6 +149,7 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     Records without a usable aircraft identity are skipped.
     """
     flights_by_id: dict[tuple[CategoryMessage, str], Flight] = {}
+    previous_qnh_by_track: dict[tuple[CategoryMessage, str], float] = {}
 
     for message in messages:
         for record in message.records:
@@ -145,7 +185,28 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 )
 
             latitude = longitude = None
-            altitude = get_altitude(message.category, record)
+            indicated_altitude_ft = get_indicated_altitude(
+                message.category, item_values
+            )
+            qnh_hpa = get_qnh_hpa(message.category, item_values)
+            previous_qnh_hpa = previous_qnh_by_track.get(source_key)
+            qnh_override = None
+            if indicated_altitude_ft is not None:
+                if qnh_hpa is not None:
+                    if abs(qnh_hpa - STANDARD_QNH_HPA) <= QNH_STANDARD_TOLERANCE_HPA:
+                        if indicated_altitude_ft < 6000:
+                            qnh_override = previous_qnh_hpa
+                    else:
+                        previous_qnh_by_track[source_key] = qnh_hpa
+
+            altitude = get_altitude(
+                message.category, record, qnh_hpa_override=qnh_override
+            )
+            if (
+                indicated_altitude_ft is not None
+                and indicated_altitude_ft <= 6000
+            ):
+                previous_qnh_by_track.pop(source_key, None)
             if message.category == CategoryMessage.CAT021:
                 position_values = item_values.get(
                     "I021/131"
