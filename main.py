@@ -162,6 +162,14 @@ class DataItemType(str, Enum):
     RE_DATA_ITEM = "RE_DATA_ITEM"
 
 
+CsvColumn = tuple[CategoryMessage | None, DataItemType | None, str]
+WGS84_CSV_COLUMNS: tuple[CsvColumn, ...] = (
+    (None, None, "LATITUDE"),
+    (None, None, "LONGITUDE"),
+    (None, None, "HEIGHT"),
+)
+
+
 class DataItemSubfield:
     __slots__ = ("pos","name", "content")
 
@@ -378,6 +386,9 @@ INTERESTING_DATA_ITEMS = {
     DataItemType.I021_130,
     DataItemType.I021_131,
     DataItemType.I021_145,
+    DataItemType.I021_155,
+    DataItemType.I021_157,
+    DataItemType.I021_160,
     DataItemType.I021_170,
     DataItemType.I021_REF,
 
@@ -453,6 +464,8 @@ def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMes
 
 
 def _format_csv_value(value: Any) -> Any:
+    if value is None or value == "":
+        return "N/D"
     if isinstance(value, (dict, list, tuple)):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, float):
@@ -477,7 +490,7 @@ def _message_time_seconds(message: AsterixMessage) -> float | None:
 
 def get_asterix_csv_columns(
     asterix_messages: list[AsterixMessage],
-) -> list[tuple[CategoryMessage, DataItemType, str]]:
+) -> list[CsvColumn]:
     data_item_order = {
         item_type: index
         for index, item_type in enumerate(
@@ -489,6 +502,9 @@ def get_asterix_csv_columns(
                 DataItemType.I021_080,
                 DataItemType.I021_131,
                 DataItemType.I021_145,
+                DataItemType.I021_155,
+                DataItemType.I021_157,
+                DataItemType.I021_160,
                 DataItemType.I021_170,
                 DataItemType.I021_REF,
                 DataItemType.I048_010,
@@ -524,40 +540,122 @@ def get_asterix_csv_columns(
             column_positions[column],
             column_discovery_order[column],
         ),
-    )
+    ) + list(WGS84_CSV_COLUMNS)
 
 
 def get_asterix_csv_header_rows(
-    columns: list[tuple[CategoryMessage, DataItemType, str]],
+    columns: list[CsvColumn],
 ) -> list[list[str]]:
     return [
-        [category.name for category, _, _ in columns],
-        [item_type.value for _, item_type, _ in columns],
+        [
+            category.name if category is not None else "WGS84"
+            for category, _, _ in columns
+        ],
+        [
+            item_type.value if item_type is not None else ""
+            for _, item_type, _ in columns
+        ],
         [subfield_name for _, _, subfield_name in columns],
     ]
 
 
+def _wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
+    values = {column[2]: [] for column in WGS84_CSV_COLUMNS}
+    for record in message.records:
+        latitude = longitude = height_ft = None
+        if message.category is CategoryMessage.CAT021:
+            position_values = get_item_values(
+                record, DataItemType.I021_131.value
+            )
+            if position_values is None:
+                position_values = get_item_values(
+                    record, DataItemType.I021_130.value
+                )
+            if position_values is not None:
+                latitude = position_values.get("LATITUDE")
+                longitude = position_values.get("LONGITUDE")
+
+            altitude_values = get_item_values(
+                record, DataItemType.I021_145.value
+            )
+            flight_level = (
+                altitude_values.get("FLIGHT LEVEL")
+                if altitude_values is not None
+                else None
+            )
+            if isinstance(flight_level, (int, float)):
+                height_ft = flight_level * 100
+        elif message.category is CategoryMessage.CAT048:
+            items = {field.item.item_type: field.item for field in record.fields}
+            coordinates = _cat048_position(items)
+            if coordinates is not None:
+                latitude, longitude = coordinates
+
+            altitude_values = get_item_values(
+                record, DataItemType.I048_090.value
+            )
+            flight_level = (
+                altitude_values.get("FLIGHT LEVEL")
+                if altitude_values is not None
+                else None
+            )
+            if (
+                altitude_values is not None
+                and altitude_values.get("V") == 0
+                and altitude_values.get("G") == 0
+                and isinstance(flight_level, (int, float))
+            ):
+                height_ft = flight_level * 100
+
+        if height_ft is not None and height_ft > 6000:
+            height_ft = None
+        values["LATITUDE"].append(latitude)
+        values["LONGITUDE"].append(longitude)
+        values["HEIGHT"].append(height_ft)
+    return values
+
+
 def format_asterix_csv_row(
     message: AsterixMessage,
-    columns: list[tuple[CategoryMessage, DataItemType, str]],
+    columns: list[CsvColumn],
 ) -> list[Any]:
     values: dict[tuple[CategoryMessage, DataItemType, str], list[Any]] = {}
     for column, _, value in iter_csv_values(message):
         values.setdefault(column, []).append(value)
-    return [
-        _format_csv_value(
-            values[column][0] if len(values[column]) == 1 else values[column]
-        )
-        if column in values
-        else ""
-        for column in columns
-    ]
+    wgs84_values = _wgs84_csv_values(message)
+    row = []
+    for category, item_type, subfield_name in columns:
+        if category is None and item_type is None:
+            field_values = wgs84_values[subfield_name]
+            value = (
+                "N/D"
+                if not field_values
+                else field_values[0]
+                if len(field_values) == 1
+                else [
+                    field_value if field_value is not None else "N/D"
+                    for field_value in field_values
+                ]
+            )
+        else:
+            assert category is not None and item_type is not None
+            column = (category, item_type, subfield_name)
+            field_values = values.get(column, [])
+            value = (
+                "N/D"
+                if not field_values
+                else field_values[0]
+                if len(field_values) == 1
+                else field_values
+            )
+        row.append(_format_csv_value(value))
+    return row
 
 
 def export_asterix_messages_csv(
     asterix_messages: list[AsterixMessage],
     csv_path: Path,
-    columns: list[tuple[CategoryMessage, DataItemType, str]] | None = None,
+    columns: list[CsvColumn] | None = None,
 ) -> None:
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
@@ -1250,6 +1348,75 @@ def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
     flight_level = value / 4.0
     return DataItem(item_type, [DataItemSubfield(pos=0, name="FLIGHT LEVEL", content=flight_level)])
+
+
+def decode_data_item_I021_vertical_rate(
+    item_type: DataItemType,
+    data: bytes,
+    field_name: str,
+) -> DataItem:
+    value = int.from_bytes(data, "big")
+    range_exceeded = (value >> 15) & 1
+    rate = value & 0x7FFF
+    if rate & 0x4000:
+        rate -= 0x8000
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name=field_name,
+                content=rate * 6.25 if not range_exceeded else None,
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="RANGE EXCEEDED",
+                content=range_exceeded,
+            ),
+        ],
+    )
+
+
+def decode_data_item_I021_155(item_type: DataItemType, data: bytes) -> DataItem:
+    return decode_data_item_I021_vertical_rate(
+        item_type, data, "BAROMETRIC VERTICAL RATE (ft/min)"
+    )
+
+
+def decode_data_item_I021_157(item_type: DataItemType, data: bytes) -> DataItem:
+    return decode_data_item_I021_vertical_rate(
+        item_type, data, "GEOMETRIC VERTICAL RATE (ft/min)"
+    )
+
+
+def decode_data_item_I021_160(item_type: DataItemType, data: bytes) -> DataItem:
+    ground_speed_raw = int.from_bytes(data[0:2], "big")
+    speed_range_exceeded = (ground_speed_raw >> 15) & 1
+    ground_speed_nms = (ground_speed_raw & 0x7FFF) / 16384.0
+    track_angle_raw = int.from_bytes(data[2:4], "big")
+    return DataItem(
+        item_type,
+        [
+            DataItemSubfield(
+                pos=0,
+                name="GROUND SPEED (kt)",
+                content=ground_speed_nms * 3600
+                if not speed_range_exceeded
+                else None,
+            ),
+            DataItemSubfield(
+                pos=1,
+                name="GROUND SPEED RANGE EXCEEDED",
+                content=speed_range_exceeded,
+            ),
+            DataItemSubfield(
+                pos=2,
+                name="TRUE TRACK ANGLE (deg)",
+                content=track_angle_raw * 360.0 / 65536.0,
+            ),
+        ],
+    )
+
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -2276,6 +2443,9 @@ CAT021_ITEM_DECODERS = {
     DataItemType.I021_130: partial(decode_data_item_I021_130, DataItemType.I021_130),
     DataItemType.I021_131: partial(decode_data_item_I021_131, DataItemType.I021_131),
     DataItemType.I021_145: partial(decode_data_item_I021_145, DataItemType.I021_145),
+    DataItemType.I021_155: partial(decode_data_item_I021_155, DataItemType.I021_155),
+    DataItemType.I021_157: partial(decode_data_item_I021_157, DataItemType.I021_157),
+    DataItemType.I021_160: partial(decode_data_item_I021_160, DataItemType.I021_160),
     DataItemType.I021_170: partial(decode_data_item_I021_170, DataItemType.I021_170),
     DataItemType.I021_REF: partial(decode_data_item_I021_REF, DataItemType.I021_REF),
 }

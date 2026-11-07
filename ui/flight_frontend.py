@@ -7,7 +7,7 @@ import time
 import zlib
 from collections.abc import Callable
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -81,7 +81,7 @@ from flight import Flight, TrackPoint, build_flights
 from main import (
     AsterixMessage,
     CategoryMessage,
-    DataItemType,
+    CsvColumn,
     export_asterix_messages_csv,
     format_asterix_csv_row,
     get_asterix_csv_columns,
@@ -147,7 +147,7 @@ class AsterixCsvWorker(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, messages: list[AsterixMessage], columns: list[tuple[CategoryMessage, DataItemType, str]], csv_path: Path) -> None:
+    def __init__(self, messages: list[AsterixMessage], columns: list[CsvColumn], csv_path: Path) -> None:
         super().__init__()
         self.messages = messages
         self.columns = columns
@@ -165,7 +165,7 @@ class AsterixCsvWorker(QObject):
 
 
 class AsterixMessagesTableModel(QAbstractTableModel):
-    def __init__(self, messages: list[AsterixMessage], columns: list[tuple[CategoryMessage, DataItemType, str]], parent: QWidget | None = None) -> None:
+    def __init__(self, messages: list[AsterixMessage], columns: list[CsvColumn], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.messages = messages
         self.columns = columns
@@ -425,6 +425,99 @@ def track_heading(history: list[TrackPoint]) -> float | None:
     return math.degrees(math.atan2(y, x)) % 360
 
 
+def estimate_track_motion(
+    previous: TrackPoint,
+    following: TrackPoint,
+) -> tuple[float | None, float | None, float | None]:
+    if track_points_discontinuous(previous, following):
+        return None, None, None
+    if previous.timestamp is None or following.timestamp is None:
+        return None, None, None
+
+    elapsed = following.timestamp - previous.timestamp
+    if not math.isfinite(elapsed) or elapsed <= 0:
+        return None, None, None
+
+    latitude1 = math.radians(previous.latitude)
+    latitude2 = math.radians(following.latitude)
+    latitude_delta = latitude2 - latitude1
+    longitude_delta = math.radians(following.longitude - previous.longitude)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(latitude1)
+        * math.cos(latitude2)
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    distance_meters = 2 * EARTH_RADIUS_METERS * math.asin(
+        math.sqrt(min(1.0, haversine))
+    )
+    ground_speed_kt = distance_meters / elapsed * 3600 / 1852
+    heading = track_heading([previous, following])
+    vertical_rate = (
+        (following.altitude - previous.altitude) * 60 / elapsed
+        if previous.altitude is not None and following.altitude is not None
+        else None
+    )
+    return ground_speed_kt, heading, vertical_rate
+
+
+def with_estimated_track_motion(
+    point: TrackPoint,
+    previous: TrackPoint,
+    following: TrackPoint,
+) -> TrackPoint:
+    ground_speed, heading, vertical_rate = estimate_track_motion(
+        previous, following
+    )
+    return replace(
+        point,
+        ground_speed_kt=(
+            point.ground_speed_kt
+            if point.ground_speed_kt is not None
+            else ground_speed
+        ),
+        heading_deg=(
+            point.heading_deg if point.heading_deg is not None else heading
+        ),
+        vertical_rate_ft_min=(
+            point.vertical_rate_ft_min
+            if point.vertical_rate_ft_min is not None
+            else vertical_rate
+        ),
+    )
+
+
+def motion_detail_lines(
+    point: TrackPoint,
+    fallback: tuple[float | None, float | None, float | None] | None = None,
+) -> list[str]:
+    fallback = fallback or (None, None, None)
+    ground_speed = (
+        point.ground_speed_kt
+        if point.ground_speed_kt is not None
+        else fallback[0]
+    )
+    heading = (
+        point.heading_deg if point.heading_deg is not None else fallback[1]
+    )
+    vertical_rate = (
+        point.vertical_rate_ft_min
+        if point.vertical_rate_ft_min is not None
+        else fallback[2]
+    )
+    return [
+        "Velocitat sobre el terra: "
+        + (f"{ground_speed:.1f} kt" if ground_speed is not None else "No disponible"),
+        "Rumb: " + (f"{heading % 360:03.0f}°" if heading is not None else "No disponible"),
+        "Velocitat vertical: "
+        + (
+            f"{vertical_rate:+.0f} ft/min"
+            if vertical_rate is not None
+            else "No disponible"
+        ),
+    ]
+
+
 def track_signature(
     history: list[TrackPoint],
 ) -> list[tuple[float | None, float, float]]:
@@ -482,6 +575,16 @@ def interpolate_track_point(
 ) -> TrackPoint:
     if track_points_discontinuous(previous, following):
         return previous
+    if (
+        previous.heading_deg is not None
+        and following.heading_deg is not None
+    ):
+        heading_delta = (
+            following.heading_deg - previous.heading_deg + 180
+        ) % 360 - 180
+        heading = (previous.heading_deg + fraction * heading_delta) % 360
+    else:
+        heading = previous.heading_deg
     return TrackPoint(
         timestamp=(
             previous.timestamp
@@ -500,6 +603,22 @@ def interpolate_track_point(
             if previous.altitude is not None
             and following.altitude is not None
             else previous.altitude
+        ),
+        ground_speed_kt=(
+            previous.ground_speed_kt
+            + fraction * (following.ground_speed_kt - previous.ground_speed_kt)
+            if previous.ground_speed_kt is not None
+            and following.ground_speed_kt is not None
+            else previous.ground_speed_kt
+        ),
+        heading_deg=heading,
+        vertical_rate_ft_min=(
+            previous.vertical_rate_ft_min
+            + fraction
+            * (following.vertical_rate_ft_min - previous.vertical_rate_ft_min)
+            if previous.vertical_rate_ft_min is not None
+            and following.vertical_rate_ft_min is not None
+            else previous.vertical_rate_ft_min
         ),
     )
 
@@ -835,6 +954,12 @@ class FlightMap(QGraphicsView):
         details = [flight_label(flight)]
         if current.altitude is not None:
             details.append(f"Altitud: {round(current.altitude)} ft")
+        fallback_motion = (
+            estimate_track_motion(history[-2], history[-1])
+            if len(history) >= 2
+            else None
+        )
+        details.extend(motion_detail_lines(current, fallback_motion))
         details.append(f"{current.latitude:.5f}°, {current.longitude:.5f}°")
         items.marker_group.setToolTip("\n".join(details))
         items.marker_group.setData(0, flight.track_id)
@@ -979,6 +1104,9 @@ class FlightMap(QGraphicsView):
             details = [items.label.text()]
             if point.altitude is not None:
                 details.append(f"Altitud: {round(point.altitude)} ft")
+            details.extend(
+                motion_detail_lines(point, (None, heading, None))
+            )
             details.append(f"{point.latitude:.5f}°, {point.longitude:.5f}°")
             items.marker_group.setToolTip("\n".join(details))
 
@@ -1077,7 +1205,7 @@ class FlightWindow(QMainWindow):
 
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
         self.asterix_messages: list[AsterixMessage] = []
-        self.asterix_columns: list[tuple[CategoryMessage, DataItemType, str]] = []
+        self.asterix_columns: list[CsvColumn] = []
         self._selected_file_names: list[str] = []
         self._filter_to_region = False
         self._decode_thread: QThread | None = None
@@ -1491,7 +1619,7 @@ class FlightWindow(QMainWindow):
         self,
         messages: list[AsterixMessage],
         flights: list[Flight],
-        columns: list[tuple[CategoryMessage, DataItemType, str]],
+        columns: list[CsvColumn],
         elapsed_seconds: float,
     ) -> None:
         self.asterix_messages = messages
@@ -1870,16 +1998,35 @@ class FlightWindow(QMainWindow):
                         following,
                         fraction,
                     )
-                    heading = track_heading([previous, following])
+                    point = with_estimated_track_motion(
+                        point, previous, following
+                    )
+                    heading = (
+                        point.heading_deg
+                        if point.heading_deg is not None
+                        else track_heading([previous, following])
+                    )
+                else:
+                    point = with_estimated_track_motion(
+                        previous, previous, following
+                    )
+            else:
+                if point_index > 1:
+                    preceding = points[point_index - 2][1]
+                    point = with_estimated_track_motion(
+                        previous, preceding, previous
+                    )
                 else:
                     point = previous
-            else:
-                point = previous
 
             if heading is None and point_index > 1:
                 preceding = points[point_index - 2][1]
                 if not track_points_discontinuous(preceding, previous):
-                    heading = track_heading([preceding, previous])
+                    heading = (
+                        point.heading_deg
+                        if point.heading_deg is not None
+                        else track_heading([preceding, previous])
+                    )
             positions[track_id] = (point, heading)
 
 
@@ -2193,6 +2340,9 @@ class FlightWindow(QMainWindow):
                 )
             if point.timestamp is not None:
                 lines.append(f"Hora: {format_utc(point.timestamp)}")
+            lines.extend(
+                motion_detail_lines(point, (None, position[1], None))
+            )
         lines.append(f"Punts de trajectòria: {len(points)}")
         self.details_label.setText("\n".join(lines))
 

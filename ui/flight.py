@@ -27,6 +27,9 @@ class TrackPoint:
     longitude: float
     altitude: float | None = None
     source_category: CategoryMessage | None = None
+    ground_speed_kt: float | None = None
+    heading_deg: float | None = None
+    vertical_rate_ft_min: float | None = None
 
 @dataclass
 class Flight:
@@ -140,6 +143,65 @@ def get_altitude(
     return indicated_altitude_ft
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def get_ground_speed(
+    category: CategoryMessage,
+    item_values: dict[str, dict[str, Any]],
+) -> float | None:
+    if category == CategoryMessage.CAT021:
+        value = item_values.get("I021/160", {}).get("GROUND SPEED (kt)")
+    elif category == CategoryMessage.CAT048:
+        value = item_values.get("I048/200", {}).get("CALCULATED GROUNDSPEED")
+        value = value * 3600 if isinstance(value, (int, float)) else value
+    else:
+        return None
+    return _finite_number(value)
+
+
+def get_heading(
+    category: CategoryMessage,
+    item_values: dict[str, dict[str, Any]],
+) -> float | None:
+    if category == CategoryMessage.CAT021:
+        value = item_values.get("I021/160", {}).get("TRUE TRACK ANGLE (deg)")
+    elif category == CategoryMessage.CAT048:
+        value = item_values.get("I048/200", {}).get("CALCULATED HEADING")
+    else:
+        return None
+    return _finite_number(value)
+
+
+def get_vertical_rate(
+    category: CategoryMessage,
+    item_values: dict[str, dict[str, Any]],
+) -> float | None:
+    if category == CategoryMessage.CAT021:
+        geometric_rate = item_values.get("I021/157", {}).get(
+            "GEOMETRIC VERTICAL RATE (ft/min)"
+        )
+        barometric_rate = item_values.get("I021/155", {}).get(
+            "BAROMETRIC VERTICAL RATE (ft/min)"
+        )
+        value = (
+            geometric_rate
+            if _finite_number(geometric_rate) is not None
+            else barometric_rate
+        )
+    elif category == CategoryMessage.CAT048:
+        mode_s_values = item_values.get("I048/250", {})
+        value = mode_s_values.get("INERTIAL VERTICAL VELOCITY (ft/min)")
+        if _finite_number(value) is None:
+            value = mode_s_values.get("BAROMETRIC ALTITUDE RATE (ft/min)")
+    else:
+        return None
+    return _finite_number(value)
+
+
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """Group decoded ASTERIX records into source-specific aircraft tracks.
 
@@ -202,6 +264,9 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
             altitude = get_altitude(
                 message.category, record, qnh_hpa_override=qnh_override
             )
+            ground_speed = get_ground_speed(message.category, item_values)
+            heading = get_heading(message.category, item_values)
+            vertical_rate = get_vertical_rate(message.category, item_values)
             if (
                 indicated_altitude_ft is not None
                 and indicated_altitude_ft <= 6000
@@ -238,6 +303,9 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                     longitude=longitude,
                     altitude=altitude,
                     source_category=message.category,
+                    ground_speed_kt=ground_speed,
+                    heading_deg=heading,
+                    vertical_rate_ft_min=vertical_rate,
                 )
                 flight.position = point
                 flight.history.append(point)
