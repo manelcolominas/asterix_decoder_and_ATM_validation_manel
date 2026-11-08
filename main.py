@@ -436,6 +436,7 @@ def run_pipeline(
         asterix_messages = decode_asterix_messages_in_region(data)
     else:
         asterix_messages = decode_asterix_messages(data)
+    asterix_messages = filter_messages_on_ground(asterix_messages)
     logger.info(
         "Fi de descodificació: %d missatges resultants",
         len(asterix_messages),
@@ -661,6 +662,7 @@ def export_asterix_messages_csv(
     csv_path: Path,
     columns: list[CsvColumn] | None = None,
 ) -> None:
+    asterix_messages = filter_messages_on_ground(asterix_messages)
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
@@ -794,6 +796,15 @@ def filter_messages_to_region(
         )
 
         for record_number, record in enumerate(message.records, start=1):
+            if is_cat021_ground_record(message.category, record):
+                logger.debug(
+                    "DESCARTAT CAT021, registre %d: GBS indica aeronau "
+                    "o vehicle a terra.",
+                    record_number,
+                )
+                discarded_record_count += 1
+                continue
+
             identity_items = {
                 field.item.item_type: field.item
                 for field in record.fields
@@ -906,6 +917,51 @@ def filter_messages_to_region(
         discarded_record_count,
     )
 
+    return filtered_messages
+
+
+def is_cat021_ground_record(
+    category: CategoryMessage, record: DataRecord
+) -> bool:
+    if category is not CategoryMessage.CAT021:
+        return False
+
+    return any(
+        field.item.item_type is DataItemType.I021_040
+        and any(
+            subfield.name == "GBS" and subfield.content == 1
+            for subfield in field.item.content
+        )
+        for field in record.fields
+    )
+
+
+def filter_messages_on_ground(
+    messages: list[AsterixMessage],
+) -> list[AsterixMessage]:
+    filtered_messages: list[AsterixMessage] = []
+    discarded_record_count = 0
+
+    for message in messages:
+        records = [
+            record
+            for record in message.records
+            if not is_cat021_ground_record(message.category, record)
+        ]
+        discarded_record_count += len(message.records) - len(records)
+        if len(records) == len(message.records):
+            filtered_messages.append(message)
+        elif records:
+            filtered_messages.append(
+                AsterixMessage(message.category, message.length, records)
+            )
+
+    if discarded_record_count:
+        logger.info(
+            "Filtratge GBS completat: %d registres d'aeronau o vehicle "
+            "a terra descartats",
+            discarded_record_count,
+        )
     return filtered_messages
 
 
