@@ -12,12 +12,9 @@ from main import (
     DataRecord,
     cat048_polar_to_wgs84,
     calculate_qnh_corrected_altitude,
+    is_standard_qnh,
     is_cat048_aircraft_report,
 )
-
-
-STANDARD_QNH_HPA = 1013.25
-QNH_STANDARD_TOLERANCE_HPA = 0.051
 
 
 @dataclass
@@ -212,6 +209,9 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """
     flights_by_id: dict[tuple[CategoryMessage, str], Flight] = {}
     previous_qnh_by_track: dict[tuple[CategoryMessage, str], float] = {}
+    previous_indicated_altitude_by_track: dict[
+        tuple[CategoryMessage, str], float
+    ] = {}
 
     for message in messages:
         for record in message.records:
@@ -255,7 +255,7 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
             qnh_override = None
             if indicated_altitude_ft is not None:
                 if qnh_hpa is not None:
-                    if abs(qnh_hpa - STANDARD_QNH_HPA) <= QNH_STANDARD_TOLERANCE_HPA:
+                    if is_standard_qnh(qnh_hpa):
                         if indicated_altitude_ft < 6000:
                             qnh_override = previous_qnh_hpa
                     else:
@@ -267,11 +267,20 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
             ground_speed = get_ground_speed(message.category, item_values)
             heading = get_heading(message.category, item_values)
             vertical_rate = get_vertical_rate(message.category, item_values)
-            if (
-                indicated_altitude_ft is not None
-                and indicated_altitude_ft <= 6000
-            ):
-                previous_qnh_by_track.pop(source_key, None)
+            if indicated_altitude_ft is not None:
+                previous_indicated_altitude = (
+                    previous_indicated_altitude_by_track.get(source_key)
+                )
+                if (
+                    indicated_altitude_ft >= 6000
+                    and previous_indicated_altitude is not None
+                    and previous_indicated_altitude < 6000
+                    and is_standard_qnh(qnh_hpa)
+                ):
+                    previous_qnh_by_track.pop(source_key, None)
+                previous_indicated_altitude_by_track[source_key] = (
+                    indicated_altitude_ft
+                )
             if message.category == CategoryMessage.CAT021:
                 position_values = item_values.get(
                     "I021/131"

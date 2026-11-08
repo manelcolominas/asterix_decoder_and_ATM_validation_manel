@@ -20,6 +20,10 @@ from project_logging import get_project_logger
 
 logger = get_project_logger("decoding_filtering")
 
+STANDARD_QNH_HPA = 1013.25
+STANDARD_QNH_MIN_HPA = 1013.0
+STANDARD_QNH_MAX_HPA = 1013.5
+
 class AsterixMessage:
     __slots__ = ("category", "length", "records")
 
@@ -2428,7 +2432,17 @@ def calculate_qnh_corrected_altitude(
     pressure_altitude_ft = flight_level * 100
     if pressure_altitude_ft >= 6000:
         return pressure_altitude_ft
-    return pressure_altitude_ft + (qnh_hpa - 1013.25) * 30
+    if is_standard_qnh(qnh_hpa):
+        return pressure_altitude_ft
+    return pressure_altitude_ft + (qnh_hpa - STANDARD_QNH_HPA) * 30
+
+
+def is_standard_qnh(qnh_hpa: float | None) -> bool:
+    return (
+        qnh_hpa is not None
+        and math.isfinite(qnh_hpa)
+        and STANDARD_QNH_MIN_HPA <= qnh_hpa <= STANDARD_QNH_MAX_HPA
+    )
 
 ######################  Item decoder lookup
 
