@@ -12,8 +12,9 @@ from main import (
     DataRecord,
     cat048_polar_to_wgs84,
     calculate_qnh_corrected_altitude,
+    is_cat048_fixed_transponder_report,
     is_standard_qnh,
-    is_cat048_aircraft_report,
+    is_cat048_mode_s_report,
 )
 
 
@@ -216,10 +217,14 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     for message in messages:
         for record in message.records:
             item_values = get_item_values(record)
+            report_descriptor = item_values.get("I048/020", {})
             if (
                 message.category == CategoryMessage.CAT048
-                and not is_cat048_aircraft_report(
-                    item_values.get("I048/020", {}).get("TYP")
+                and (
+                    not is_cat048_mode_s_report(report_descriptor.get("TYP"))
+                    or is_cat048_fixed_transponder_report(
+                        report_descriptor.get("RAB")
+                    )
                 )
             ):
                 continue

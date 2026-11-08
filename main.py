@@ -811,6 +811,7 @@ def filter_messages_to_region(
                 if field.item.item_type in identity_types
             }
 
+            is_fixed_transponder = False
             if message.category == CategoryMessage.CAT048:
                 report_descriptor = identity_items.get(DataItemType.I048_020)
                 report_type = (
@@ -825,8 +826,26 @@ def filter_messages_to_region(
                     if report_descriptor is not None
                     else None
                 )
+                report_origin = (
+                    next(
+                        (
+                            field.content
+                            for field in report_descriptor.content
+                            if field.name == "RAB"
+                        ),
+                        None,
+                    )
+                    if report_descriptor is not None
+                    else None
+                )
+                is_fixed_transponder = is_cat048_fixed_transponder_report(
+                    report_origin
+                )
 
-                if not is_cat048_aircraft_report(report_type):
+                if (
+                    not is_cat048_aircraft_report(report_type)
+                    and not is_fixed_transponder
+                ):
                     logger.debug(
                         f"DESCARTAT CAT{message.category}, registre "
                         f"{record_number}: el tipus d'informe CAT048 "
@@ -877,10 +896,12 @@ def filter_messages_to_region(
                 message.category
                 in (CategoryMessage.CAT021, CategoryMessage.CAT048)
                 and was_in_region
-            )
+            ) or is_fixed_transponder
 
             if keep_record:
-                if aircraft_id in aircraft_in_region:
+                if is_fixed_transponder:
+                    reason = "l'informe prové d'un transponder fix"
+                elif aircraft_id in aircraft_in_region:
                     reason = "l'aeronau és dins la regió"
                 else:
                     reason = "l'aeronau ja havia estat dins la regió"
@@ -1158,8 +1179,28 @@ def decode_records_message(
                 if report_descriptor is not None
                 else None
             )
-            if not is_cat048_aircraft_report(report_type):
+            report_origin = (
+                next(
+                    (
+                        field.content
+                        for field in report_descriptor.content
+                        if field.name == "RAB"
+                    ),
+                    None,
+                )
+                if report_descriptor is not None
+                else None
+            )
+            is_fixed_transponder = is_cat048_fixed_transponder_report(
+                report_origin
+            )
+            if (
+                not is_cat048_aircraft_report(report_type)
+                and not is_fixed_transponder
+            ):
                 continue
+        else:
+            is_fixed_transponder = False
 
         aircraft_id = _region_aircraft_id(category, identity_items)
         was_in_region = aircraft_id in aircraft_in_region
@@ -1186,7 +1227,11 @@ def decode_records_message(
                 else:
                     aircraft_in_region.discard(aircraft_id)
 
-        if aircraft_id not in aircraft_in_region and not was_in_region:
+        if (
+            aircraft_id not in aircraft_in_region
+            and not was_in_region
+            and not is_fixed_transponder
+        ):
             continue
 
         fields = []
@@ -2263,7 +2308,15 @@ def is_inside_region(latitude: float, longitude: float) -> bool:
 
 
 def is_cat048_aircraft_report(report_type: object) -> bool:
-    return isinstance(report_type, int) and 2 <= report_type <= 7
+    return isinstance(report_type, int) and 1 <= report_type <= 7
+
+
+def is_cat048_fixed_transponder_report(report_origin: object) -> bool:
+    return report_origin == 1
+
+
+def is_cat048_mode_s_report(report_type: object) -> bool:
+    return isinstance(report_type, int) and 4 <= report_type <= 7
 
 
 RADAR_BCN_LATITUDE = 41 + 18 / 60 + 2.5284 / 3600
