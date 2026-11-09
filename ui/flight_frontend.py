@@ -82,11 +82,16 @@ from main import (
     AsterixMessage,
     CategoryMessage,
     CsvColumn,
+    DataItemType,
     export_asterix_messages_csv,
     format_asterix_csv_row,
+    get_item_values,
     get_asterix_csv_columns,
     get_asterix_csv_header_rows,
     is_inside_region,
+    is_cat048_aircraft_report,
+    is_cat048_fixed_transponder_report,
+    is_cat048_mode_s_report,
     run_pipeline,
 )
 from project_logging import get_project_logger
@@ -193,6 +198,53 @@ class AsterixMessagesTableModel(QAbstractTableModel):
 
         value = self._cached_values[index.column()]
         return "" if value is None else str(value)
+
+
+def filter_asterix_messages(
+    messages: list[AsterixMessage],
+    categories: set[CategoryMessage],
+    include_pure_blanc: bool,
+    include_fixed_transponder: bool,
+) -> list[AsterixMessage]:
+    filter_report_type = include_pure_blanc or include_fixed_transponder
+    filtered_messages = []
+
+    for message in messages:
+        if categories and message.category not in categories:
+            continue
+
+        records = message.records
+        if filter_report_type:
+            if message.category is not CategoryMessage.CAT048:
+                continue
+
+            records = []
+            for record in message.records:
+                report_descriptor = get_item_values(
+                    record, DataItemType.I048_020.value
+                )
+                if report_descriptor is None:
+                    continue
+
+                report_type = report_descriptor.get("TYP")
+                report_origin = report_descriptor.get("RAB")
+                is_pure_blanc = is_cat048_aircraft_report(
+                    report_type
+                ) and not is_cat048_mode_s_report(report_type)
+                is_fixed_transponder = is_cat048_fixed_transponder_report(
+                    report_origin
+                )
+                if (include_pure_blanc and is_pure_blanc) or (
+                    include_fixed_transponder and is_fixed_transponder
+                ):
+                    records.append(record)
+
+        if records or not filter_report_type:
+            filtered_messages.append(
+                AsterixMessage(message.category, message.length, records)
+            )
+
+    return filtered_messages
 
 
 def valid_history(flight: Flight, filter_to_region: bool = False) -> list[TrackPoint]:
@@ -1443,6 +1495,31 @@ class FlightWindow(QMainWindow):
 
         messages_panel = QWidget()
         messages_layout = QVBoxLayout(messages_panel)
+        filters_layout = QHBoxLayout()
+        filters_layout.addWidget(
+            QLabel("Categoria ASTERIX (cap selecció: totes):")
+        )
+        self.asterix_category_filters = {
+            category: QCheckBox(category.name)
+            for category in (CategoryMessage.CAT021, CategoryMessage.CAT048)
+        }
+        for checkbox in self.asterix_category_filters.values():
+            checkbox.toggled.connect(self._refresh_asterix_messages_view)
+            filters_layout.addWidget(checkbox)
+
+        filters_layout.addWidget(
+            QLabel("Tipus d'objectiu (cap selecció: tots):")
+        )
+        self.asterix_report_type_filters = {
+            "pure_blanc": QCheckBox("Blanc pur"),
+            "fixed_transponder": QCheckBox("Transponder fix"),
+        }
+        for checkbox in self.asterix_report_type_filters.values():
+            checkbox.toggled.connect(self._refresh_asterix_messages_view)
+            filters_layout.addWidget(checkbox)
+        filters_layout.addStretch(1)
+        messages_layout.addLayout(filters_layout)
+
         self.asterix_messages_count = QLabel()
         messages_layout.addWidget(self.asterix_messages_count)
         self.asterix_table = QTableView()
@@ -1627,7 +1704,6 @@ class FlightWindow(QMainWindow):
         self._refresh_asterix_messages_view()
         self.selected_file_label.setText(", ".join(self._selected_file_names))
         self.show_messages_button.setEnabled(bool(messages))
-        self.export_csv_button.setEnabled(bool(messages))
         self.set_flights(flights)
         self.position_count.setText(
             f"Missatges descodificats: {len(messages)}\n"
@@ -1672,19 +1748,37 @@ class FlightWindow(QMainWindow):
         self.content_tabs.setCurrentIndex(1)
 
     def _refresh_asterix_messages_view(self) -> None:
+        messages = self._filtered_asterix_messages()
         self.asterix_messages_count.setText(
-            f"Missatges descodificats: {len(self.asterix_messages)}"
+            f"Missatges mostrats: {len(messages)} / {len(self.asterix_messages)}"
         )
         model = AsterixMessagesTableModel(
-            self.asterix_messages, self.asterix_columns, self.asterix_table
+            messages, self.asterix_columns, self.asterix_table
         )
         self.asterix_table.setModel(model)
         if self.asterix_table_model is not None:
             self.asterix_table_model.deleteLater()
         self.asterix_table_model = model
+        self.export_csv_button.setEnabled(
+            bool(messages) and self._csv_thread is None
+        )
+
+    def _filtered_asterix_messages(self) -> list[AsterixMessage]:
+        categories = {
+            category
+            for category, checkbox in self.asterix_category_filters.items()
+            if checkbox.isChecked()
+        }
+        return filter_asterix_messages(
+            self.asterix_messages,
+            categories,
+            self.asterix_report_type_filters["pure_blanc"].isChecked(),
+            self.asterix_report_type_filters["fixed_transponder"].isChecked(),
+        )
 
     def export_csv(self) -> None:
-        if not self.asterix_messages:
+        messages = self._filtered_asterix_messages()
+        if not messages:
             return
 
         default_file_name = (
@@ -1708,7 +1802,7 @@ class FlightWindow(QMainWindow):
         self._set_busy(True)
         thread = QThread(self)
         worker = AsterixCsvWorker(
-            self.asterix_messages, self.asterix_columns, file_path
+            messages, self.asterix_columns, file_path
         )
         worker.moveToThread(thread)
         worker.succeeded.connect(self._on_csv_export_success)
@@ -1743,7 +1837,9 @@ class FlightWindow(QMainWindow):
         self._csv_thread = None
         self._csv_worker = None
         self._set_busy(False)
-        self.export_csv_button.setEnabled(bool(self.asterix_messages))
+        self.export_csv_button.setEnabled(
+            bool(self._filtered_asterix_messages())
+        )
 
     def set_flights(self, flights: list[Flight]) -> None:
         self.playback_timer.stop()
