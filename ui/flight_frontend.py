@@ -1396,9 +1396,9 @@ class FlightWindow(QMainWindow):
         map_layout.addWidget(self.map_view, 1)
 
         playback_controls = QHBoxLayout()
-        self.previous_frame_button = QPushButton("«")
+        self.previous_frame_button = QPushButton("<<")
         self.previous_frame_button.setToolTip(
-            "Enrere 1 punt (←) · Maj: 10 punts · Ctrl: 30 punts"
+            "Enrere 10 s (←) · Maj: 1 min · Ctrl: 5 min"
         )
         self.previous_frame_button.clicked.connect(self.step_backward)
         playback_controls.addWidget(self.previous_frame_button)
@@ -1413,9 +1413,9 @@ class FlightWindow(QMainWindow):
         )
         self.reset_playback_button.clicked.connect(self.reset_playback)
         playback_controls.addWidget(self.reset_playback_button)
-        self.next_frame_button = QPushButton("»")
+        self.next_frame_button = QPushButton(">>")
         self.next_frame_button.setToolTip(
-            "Endavant 1 punt (→) · Maj: 10 punts · Ctrl: 30 punts"
+            "Endavant 10 s (→) · Maj: 1 min · Ctrl: 5 min"
         )
         self.next_frame_button.clicked.connect(self.step_forward)
         playback_controls.addWidget(self.next_frame_button)
@@ -2224,25 +2224,40 @@ class FlightWindow(QMainWindow):
             self.update_playback_controls()
 
     @staticmethod
-    def _step_size() -> int:
+    def _seek_duration_seconds() -> int:
         modifiers = QApplication.keyboardModifiers()
         if bool(modifiers & Qt.KeyboardModifier.ControlModifier):
-            return 30
+            return 300
         if bool(modifiers & Qt.KeyboardModifier.ShiftModifier):
-            return 10
-        return 1
+            return 60
+        return 10
+
+    def _seek_playback(self, direction: int) -> None:
+        if not self.timeline_timestamps:
+            return
+        if self.playback_timer.isActive():
+            self._update_playback_position()
+
+        max_frame = self.timeline_slider.maximum()
+        frame_delta = max(
+            1,
+            round(
+                max_frame
+                * self._seek_duration_seconds()
+                / self.simulation_duration_seconds
+            ),
+        )
+        target_frame = min(
+            max(self.current_frame + direction * frame_delta, 0),
+            max_frame,
+        )
+        self.timeline_slider.setValue(target_frame)
 
     def step_backward(self) -> None:
-        if not self.timeline_timestamps:
-            return
-        self.timeline_slider.setValue(max(0, self.current_frame - self._step_size()))
+        self._seek_playback(-1)
 
     def step_forward(self) -> None:
-        if not self.timeline_timestamps:
-            return
-        self.timeline_slider.setValue(
-            min(self.timeline_slider.maximum(), self.current_frame + self._step_size())
-        )
+        self._seek_playback(1)
 
     def fit_map(self) -> None:
         selected = self.selected_flights()
