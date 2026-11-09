@@ -170,6 +170,12 @@ class DataItemType(str, Enum):
 
 
 CsvColumn = tuple[CategoryMessage | None, DataItemType | None, str]
+_COMMON_CSV_DATA_ITEM_PAIRS = (
+    (
+        (CategoryMessage.CAT021, DataItemType.I021_010),
+        (CategoryMessage.CAT048, DataItemType.I048_010),
+    ),
+)
 WGS84_CSV_COLUMNS: tuple[CsvColumn, ...] = (
     (None, None, "LATITUDE"),
     (None, None, "LONGITUDE"),
@@ -481,6 +487,22 @@ def _format_csv_value(value: Any) -> Any:
     return value
 
 
+def _common_csv_item_pair(
+    category: CategoryMessage | None,
+    item_type: DataItemType | None,
+) -> tuple[
+    tuple[CategoryMessage, DataItemType],
+    tuple[CategoryMessage, DataItemType],
+] | None:
+    for pair in _COMMON_CSV_DATA_ITEM_PAIRS:
+        is_common_marker = category is None and any(
+            pair_item_type is item_type for _, pair_item_type in pair
+        )
+        if (category, item_type) in pair or is_common_marker:
+            return pair
+    return None
+
+
 def _message_time_seconds(message: AsterixMessage) -> float | None:
     time_items = {DataItemType.I021_073, DataItemType.I048_140}
     for record in message.records:
@@ -540,13 +562,39 @@ def get_asterix_csv_columns(
                 column_discovery_order[column] = len(column_discovery_order)
             column_positions[column] = min(position, column_positions.get(column, position))
 
+    normalized_column_positions: dict[
+        tuple[CategoryMessage | None, DataItemType | None, str], int
+    ] = {}
+    normalized_column_discovery_order: dict[
+        tuple[CategoryMessage | None, DataItemType | None, str], int
+    ] = {}
+    for column, position in column_positions.items():
+        category, item_type, subfield_name = column
+        item_pair = _common_csv_item_pair(category, item_type)
+        if item_pair is not None and all(
+            (pair_category, pair_item_type, subfield_name) in column_positions
+            for pair_category, pair_item_type in item_pair
+        ):
+            column = (None, item_pair[0][1], subfield_name)
+        normalized_column_positions[column] = min(
+            position, normalized_column_positions.get(column, position)
+        )
+        normalized_column_discovery_order.setdefault(
+            column, column_discovery_order[
+                (category, item_type, subfield_name)
+            ]
+        )
+
     return sorted(
-        column_positions,
+        normalized_column_positions,
         key=lambda column: (
-            0 if column[0] is CategoryMessage.CAT021 else 1,
+            0
+            if column[0] is CategoryMessage.CAT021
+            or (column[0] is None and column[1] is not None)
+            else 1,
             data_item_order[column[1]],
-            column_positions[column],
-            column_discovery_order[column],
+            normalized_column_positions[column],
+            normalized_column_discovery_order[column],
         ),
     ) + list(WGS84_CSV_COLUMNS)
 
@@ -554,15 +602,29 @@ def get_asterix_csv_columns(
 def get_asterix_csv_header_rows(
     columns: list[CsvColumn],
 ) -> list[list[str]]:
+    category_headers = []
+    item_type_headers = []
+    for category, item_type, _ in columns:
+        if category is not None:
+            category_headers.append(category.name)
+            item_type_headers.append(
+                item_type.value if item_type is not None else ""
+            )
+        elif item_type is None:
+            category_headers.append("WGS84")
+            item_type_headers.append("")
+        else:
+            item_pair = _common_csv_item_pair(None, item_type)
+            assert item_pair is not None
+            category_headers.append(
+                "/".join(pair_category.name for pair_category, _ in item_pair)
+            )
+            item_type_headers.append(
+                " / ".join(pair_item_type.value for _, pair_item_type in item_pair)
+            )
     return [
-        [
-            category.name if category is not None else "WGS84"
-            for category, _, _ in columns
-        ],
-        [
-            item_type.value if item_type is not None else ""
-            for _, item_type, _ in columns
-        ],
+        category_headers,
+        item_type_headers,
         [subfield_name for _, _, subfield_name in columns],
     ]
 
@@ -646,9 +708,28 @@ def format_asterix_csv_row(
                 ]
             )
         else:
-            assert category is not None and item_type is not None
-            column = (category, item_type, subfield_name)
-            field_values = values.get(column, [])
+            assert item_type is not None
+            if category is None:
+                item_pair = _common_csv_item_pair(None, item_type)
+                assert item_pair is not None
+                source_item_type = next(
+                    (
+                        pair_item_type
+                        for pair_category, pair_item_type in item_pair
+                        if pair_category is message.category
+                    ),
+                    None,
+                )
+                field_values = (
+                    values.get(
+                        (message.category, source_item_type, subfield_name), []
+                    )
+                    if source_item_type is not None
+                    else []
+                )
+            else:
+                column = (category, item_type, subfield_name)
+                field_values = values.get(column, [])
             value = (
                 "N/D"
                 if not field_values

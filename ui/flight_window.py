@@ -1086,6 +1086,7 @@ class FlightWindow(QMainWindow):
             self.total_flights,
             self.playback_speed,
         )
+        #####
         self.update_playback_controls()
 
     def reset_playback(self) -> None:

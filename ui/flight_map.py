@@ -23,7 +23,6 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
-    QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsItemGroup,
     QGraphicsPathItem,
@@ -57,7 +56,6 @@ from track_utils import (
     track_points_discontinuous,
     track_signature,
 )
-from main import CategoryMessage
 
 
 @dataclass
@@ -65,7 +63,6 @@ class FlightItems:
     trail: QGraphicsPathItem
     live_trail: QGraphicsPathItem
     marker_group: QGraphicsItemGroup
-    marker: QGraphicsEllipseItem
     aircraft_icon: QGraphicsSvgItem
     label: QGraphicsSimpleTextItem
     history_signature: list[tuple[float | None, float, float]]
@@ -300,13 +297,6 @@ class FlightMap(QGraphicsView):
         marker_group = QGraphicsItemGroup()
         marker_group.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         marker_group.setZValue(3)
-        marker = QGraphicsEllipseItem(-6, -6, 12, 12, marker_group)
-        marker.setBrush(QBrush(color))
-        marker.setPen(QPen(QColor("#ffffff"), 1.5))
-        if flight.source_category == CategoryMessage.CAT048:
-            marker.setPos(-4, 0)
-        elif flight.source_category == CategoryMessage.CAT021:
-            marker.setPos(4, 0)
         svg_path = aircraft_svg_path(flight)
         renderer = self._svg_renderers.get(svg_path)
         if renderer is None:
@@ -338,7 +328,6 @@ class FlightMap(QGraphicsView):
             trail=trail,
             live_trail=live_trail,
             marker_group=marker_group,
-            marker=marker,
             aircraft_icon=aircraft_icon,
             label=label,
             history_signature=track_signature(history),
@@ -368,12 +357,6 @@ class FlightMap(QGraphicsView):
         items.marker_group.setData(0, flight.track_id)
         items.trail.setData(0, flight.track_id)
         items.live_trail.setData(0, flight.track_id)
-        items.marker.setPen(
-            QPen(
-                QColor("#facc15") if flight.track_id == self._selected_aircraft else QColor("#ffffff"),
-                3 if flight.track_id == self._selected_aircraft else 1.5,
-            )
-        )
 
     def set_flights(self,flights: list[tuple[Flight, list[TrackPoint]]], visible_ids: set[str] | None = None, fit: bool = False,playback: bool = False) -> None:
         self._label_track_ids = flight_label_track_ids(flights, visible_ids)
@@ -442,11 +425,6 @@ class FlightMap(QGraphicsView):
 
     def select_aircraft(self, track_id: str | None) -> None:
         self._selected_aircraft = track_id
-        for flight_id, items in self._flight_items.items():
-            selected = flight_id == track_id
-            items.marker.setPen(
-                QPen(QColor("#facc15") if selected else QColor("#ffffff"), 3 if selected else 1.5)
-            )
 
     @property
     def selected_aircraft(self) -> str | None:
