@@ -31,21 +31,26 @@ class AsterixMessagesTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.messages) + len(self.header_rows)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.columns)
+        return 0 if parent.isValid() else len(self.columns) + 1
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
         if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
             return None
 
         if index.row() < len(self.header_rows):
-            return self.header_rows[index.row()][index.column()]
+            if index.column() == 0:
+                return "CAT" if index.row() == 0 else ""
+            return self.header_rows[index.row()][index.column() - 1]
 
         message_row = index.row() - len(self.header_rows)
+        if index.column() == 0:
+            return self.messages[message_row].category.name
+
         if message_row != self._cached_message_row:
             self._cached_values = format_asterix_csv_row(self.messages[message_row], self.columns)
             self._cached_message_row = message_row
 
-        value = self._cached_values[index.column()]
+        value = self._cached_values[index.column() - 1]
         return "" if value is None else str(value)
 
 
