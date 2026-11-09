@@ -1382,11 +1382,6 @@ class FlightWindow(QMainWindow):
         )
         sidebar_layout.addWidget(self.details_label)
 
-        self.export_csv_button = QPushButton("Exporta missatges CSV…")
-        self.export_csv_button.setToolTip("Ctrl+E")
-        self.export_csv_button.setEnabled(False)
-        self.export_csv_button.clicked.connect(self.export_csv)
-        sidebar_layout.addWidget(self.export_csv_button)
         self.show_messages_button = QPushButton("Mostra missatges ASTERIX")
         self.show_messages_button.setEnabled(False)
         self.show_messages_button.clicked.connect(self.show_asterix_messages)
@@ -1518,6 +1513,11 @@ class FlightWindow(QMainWindow):
             checkbox.toggled.connect(self._refresh_asterix_messages_view)
             filters_layout.addWidget(checkbox)
         filters_layout.addStretch(1)
+        self.export_csv_button = QPushButton("Exporta missatges CSV…")
+        self.export_csv_button.setToolTip("Ctrl+E")
+        self.export_csv_button.setEnabled(False)
+        self.export_csv_button.clicked.connect(self.export_csv)
+        filters_layout.addWidget(self.export_csv_button)
         messages_layout.addLayout(filters_layout)
 
         self.asterix_messages_count = QLabel()
