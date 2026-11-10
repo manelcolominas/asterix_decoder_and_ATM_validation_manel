@@ -230,6 +230,13 @@ class FlightWindow(QMainWindow):
         fit_map.setToolTip("F")
         fit_map.clicked.connect(self.fit_map)
         controls.addWidget(fit_map)
+        airport_button = QPushButton("Centra a l'Aeroport")
+        airport_button.setToolTip(
+            "Centra la càmera sobre l'aeroport de Barcelona per seguir "
+            "els enlairaments i els aterratges"
+        )
+        airport_button.clicked.connect(self.map_view.center_on_airport)
+        controls.addWidget(airport_button)
         self.labels_checkbox = QCheckBox("Mostra etiquetes")
         self.labels_checkbox.setChecked(True)
         self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
@@ -1206,6 +1213,9 @@ class FlightWindow(QMainWindow):
         self._seek_playback(1)
 
     def fit_map(self) -> None:
+        self._fit_to_selected_flights()
+
+    def _fit_to_selected_flights(self) -> None:
         selected = self.selected_flights()
         selected_ids = {flight.track_id for flight, _ in selected}
         history_points = [point for _, points in selected for point in points]

@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
 import bootstrap_path  # noqa: F401  (makes `main` importable)
 from aircraft_assets import aircraft_svg_path
 from constants import (
+    BCN_AIRPORT_VIEW_CENTER,
+    BCN_AIRPORT_VIEW_HALF_SIZE_METERS,
     EARTH_RADIUS_METERS,
     MAX_MERCATOR_LATITUDE,
     MAX_TILE_ZOOM,
@@ -551,6 +553,23 @@ class FlightMap(QGraphicsView):
             north_west = self.project(-12, 48)
             south_east = self.project(15, 34)
             rect = QRectF(north_west, south_east).normalized()
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self._refresh_satellite_tiles()
+
+    def center_on_airport(self) -> None:
+        """Centra la càmera sobre l'aeroport de BCN amb un zoom proper."""
+        latitude, longitude = BCN_AIRPORT_VIEW_CENTER
+        center = self.project(longitude, latitude)
+        # Mercator amplia les distàncies en un factor 1/cos(latitud).
+        half_size = BCN_AIRPORT_VIEW_HALF_SIZE_METERS / math.cos(
+            math.radians(latitude)
+        )
+        rect = QRectF(
+            center.x() - half_size,
+            center.y() - half_size,
+            2 * half_size,
+            2 * half_size,
+        )
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
         self._refresh_satellite_tiles()
 

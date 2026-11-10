@@ -20,6 +20,13 @@ MAX_TRACK_SPEED_METERS_PER_SECOND = 400.0
 MAX_UNTIMED_TRACK_STEP_METERS = 1_000.0
 
 
+# Vista "Centra a l'Aeroport": centre de LEBL i mitja amplada (en metres sobre
+# el terreny) prou gran per veure les pistes i els trams finals d'aproximació
+# i d'enlairament, però sense arribar al zoom màxim.
+BCN_AIRPORT_VIEW_CENTER = (41.2974, 2.0833)  # (latitud, longitud)
+BCN_AIRPORT_VIEW_HALF_SIZE_METERS = 7_000.0
+
+
 EARTH_RADIUS_METERS = 6_378_137.0
 MAX_MERCATOR_LATITUDE = 85.05112878
 WORLD_HALF_WIDTH = math.pi * EARTH_RADIUS_METERS
