@@ -1745,7 +1745,8 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     if items_indicator & 0b10000000:
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
-        bps = (value & 0x0FFF) * 0.1
+        # BPS es codifica respecte a 800 hPa (LSB = 0.1 hPa).
+        bps = 800 + (value & 0x0FFF) * 0.1
 
         subfields.append(DataItemSubfield(pos=offset,name="BPS",content=bps))
 
@@ -2244,11 +2245,13 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
 def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     subfields = []
 
-    mcp_fcu_alt_raw = (bds_data >> 43) & 0x1FFF  # Bits 1-13
-    mcp_fcu_alt_status = (bds_data >> 42) & 0x1  # Bit 14
-    fms_alt_raw = (bds_data >> 30) & 0x1FFF  # Bits 15-26
-    fms_alt_status = (bds_data >> 29) & 0x1  # Bit 27
-    baro_pressure_raw = (bds_data >> 16) & 0x0FFF  # Bits 28-39
+    # Bits numerats 1..56 des del MSB: el bit n està a la posició 56 - n.
+    mcp_fcu_alt_status = (bds_data >> 55) & 0x1  # Bit 1
+    mcp_fcu_alt_raw = (bds_data >> 43) & 0x0FFF  # Bits 2-13
+    fms_alt_status = (bds_data >> 42) & 0x1  # Bit 14
+    fms_alt_raw = (bds_data >> 30) & 0x0FFF  # Bits 15-26
+    baro_pressure_status = (bds_data >> 29) & 0x1  # Bit 27
+    baro_pressure_raw = (bds_data >> 17) & 0x0FFF  # Bits 28-39
 
     mode_status = (bds_data >> 8) & 0x1  # Bit 48
     vnav_mode = (bds_data >> 7) & 0x1  # Bit 49
@@ -2260,7 +2263,10 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
 
     mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
     fms_alt_ft = fms_alt_raw * 16
-    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
+    # Sense el bit d'estat, el camp de pressió no és vàlid.
+    baro_pressure_mb = (
+        800 + (baro_pressure_raw * 0.1) if baro_pressure_status else None
+    )
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
