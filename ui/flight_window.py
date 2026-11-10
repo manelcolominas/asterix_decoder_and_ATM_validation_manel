@@ -334,6 +334,16 @@ class FlightWindow(QMainWindow):
         for checkbox in self.asterix_report_type_filters.values():
             checkbox.toggled.connect(self._refresh_asterix_messages_view)
             filters_layout.addWidget(checkbox)
+        filters_layout.addWidget(QLabel("Target Identification:"))
+        self.asterix_target_identification_filter = QLineEdit()
+        self.asterix_target_identification_filter.setPlaceholderText(
+            "Filtra per identificació…"
+        )
+        self.asterix_target_identification_filter.setClearButtonEnabled(True)
+        self.asterix_target_identification_filter.textChanged.connect(
+            self._refresh_asterix_messages_view
+        )
+        filters_layout.addWidget(self.asterix_target_identification_filter)
         filters_layout.addStretch(1)
         self.export_csv_button = QPushButton("Exporta missatges CSV…")
         self.export_csv_button.setToolTip("Ctrl+E")
@@ -596,6 +606,7 @@ class FlightWindow(QMainWindow):
             categories,
             self.asterix_report_type_filters["pure_blanc"].isChecked(),
             self.asterix_report_type_filters["fixed_transponder"].isChecked(),
+            self.asterix_target_identification_filter.text(),
         )
 
     def export_csv(self) -> None:
