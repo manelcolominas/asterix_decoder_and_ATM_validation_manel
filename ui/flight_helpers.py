@@ -131,9 +131,9 @@ def flight_color(
     source_category: CategoryMessage | None = None,
 ) -> QColor:
     if source_category == CategoryMessage.CAT048:
-        return QColor("#2563eb")
+        return QColor("#007BFF")
     if source_category == CategoryMessage.CAT021:
-        return QColor("#f97316")
+        return QColor("#FF6D00")
     if flight_count <= len(COLORS):
         return QColor(COLORS[index])
     hue = round(index * 360 / flight_count) % 360

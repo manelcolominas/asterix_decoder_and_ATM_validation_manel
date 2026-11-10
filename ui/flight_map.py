@@ -5,7 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QUrl, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -21,7 +21,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsItemGroup,
@@ -63,7 +62,7 @@ class FlightItems:
     trail: QGraphicsPathItem
     live_trail: QGraphicsPathItem
     marker_group: QGraphicsItemGroup
-    aircraft_icon: QGraphicsSvgItem
+    aircraft_icon: QGraphicsPixmapItem
     label: QGraphicsSimpleTextItem
     history_signature: list[tuple[float | None, float, float]]
     color: QColor
@@ -103,6 +102,7 @@ class FlightMap(QGraphicsView):
         self._tile_status = (f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals...")
         self._selected_aircraft: str | None = None
         self._labels_visible = True
+        self._trails_visible = True
         self._label_track_ids: set[str] = set()
         # Les finestres pare gestionen l'arrossegament de fitxers.
         self.setAcceptDrops(False)
@@ -297,19 +297,34 @@ class FlightMap(QGraphicsView):
         marker_group = QGraphicsItemGroup()
         marker_group.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         marker_group.setZValue(3)
-        svg_path = aircraft_svg_path(flight)
+        svg_path = aircraft_svg_path()
         renderer = self._svg_renderers.get(svg_path)
         if renderer is None:
             renderer = QSvgRenderer(str(svg_path))
             if not renderer.isValid():
                 raise ValueError(f"No s'ha pogut carregar la icona d'avió: {svg_path}")
             self._svg_renderers[svg_path] = renderer
-        aircraft_icon = QGraphicsSvgItem(marker_group)
-        aircraft_icon.setSharedRenderer(renderer)
-        icon_bounds = aircraft_icon.boundingRect()
-        if icon_bounds.isEmpty():
+        source_size = renderer.defaultSize()
+        if source_size.isEmpty():
             raise ValueError(f"La icona d'avió no té dimensions vàlides: {svg_path}")
-        # Mida de l'avió
+        icon_height = 90
+        icon_size = QSize(
+            round(icon_height * source_size.width() / source_size.height()),
+            icon_height,
+        )
+        icon_pixmap = QPixmap(icon_size)
+        icon_pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(icon_pixmap)
+        renderer.render(
+            painter,
+            QRectF(0, 0, icon_size.width(), icon_size.height()),
+        )
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(icon_pixmap.rect(), color)
+        painter.end()
+        aircraft_icon = QGraphicsPixmapItem(icon_pixmap, marker_group)
+        aircraft_icon.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        icon_bounds = aircraft_icon.boundingRect()
         icon_scale = 45 / icon_bounds.height()
         aircraft_icon.setScale(icon_scale)
         aircraft_icon.setTransformOriginPoint(icon_bounds.center())
@@ -411,8 +426,8 @@ class FlightMap(QGraphicsView):
                     items.trail.setPath(path)
             self.update_flight_items(items, flight, history, playback)
             visible = visible_ids is None or track_id in visible_ids
-            items.trail.setVisible(visible)
-            items.live_trail.setVisible(visible)
+            items.trail.setVisible(visible and self._trails_visible)
+            items.live_trail.setVisible(visible and self._trails_visible)
             items.marker_group.setVisible(visible)
             items.label.setVisible(
                 self._labels_visible and track_id in self._label_track_ids
@@ -436,6 +451,13 @@ class FlightMap(QGraphicsView):
             items.label.setVisible(
                 visible and track_id in self._label_track_ids
             )
+
+    def set_trails_visible(self, visible: bool) -> None:
+        self._trails_visible = visible
+        for items in self._flight_items.values():
+            trails_visible = visible and items.marker_group.isVisible()
+            items.trail.setVisible(trails_visible)
+            items.live_trail.setVisible(trails_visible)
 
     def center_on_aircraft(self, track_id: str) -> bool:
         items = self._flight_items.get(track_id)

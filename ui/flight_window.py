@@ -233,6 +233,13 @@ class FlightWindow(QMainWindow):
         self.labels_checkbox.setChecked(True)
         self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
         controls.addWidget(self.labels_checkbox)
+        self.trails_checkbox = QCheckBox("Mostra trajectòries")
+        self.trails_checkbox.setChecked(True)
+        self.trails_checkbox.setToolTip(
+            "Mostra o amaga les trajectòries dels avions"
+        )
+        self.trails_checkbox.toggled.connect(self.map_view.set_trails_visible)
+        controls.addWidget(self.trails_checkbox)
         self.radar_checkbox = QCheckBox("Radar")
         self.radar_checkbox.setChecked(True)
         self.radar_checkbox.setToolTip(
@@ -249,8 +256,8 @@ class FlightWindow(QMainWindow):
         controls.addWidget(self.adsb_checkbox)
         controls.addStretch(1)
         source_legend = QLabel(
-            '<span style="color:#2563eb">● Radar</span>&nbsp;&nbsp;'
-            '<span style="color:#f97316">● ADS-B</span>'
+            '<span style="color:#007BFF">● Radar</span>&nbsp;&nbsp;'
+            '<span style="color:#FF6D00">● ADS-B</span>'
         )
         source_legend.setTextFormat(Qt.TextFormat.RichText)
         controls.addWidget(source_legend)
