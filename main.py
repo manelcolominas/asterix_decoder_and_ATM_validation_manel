@@ -3,7 +3,10 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import marshal
 import math
+import os
+import pickle
 from pathlib import Path
 import time
 
@@ -167,6 +170,12 @@ class DataItemType(str, Enum):
 
 
 CsvColumn = tuple[CategoryMessage | None, DataItemType | None, str]
+_COMMON_CSV_DATA_ITEM_PAIRS = (
+    (
+        (CategoryMessage.CAT021, DataItemType.I021_010),
+        (CategoryMessage.CAT048, DataItemType.I048_010),
+    ),
+)
 WGS84_CSV_COLUMNS: tuple[CsvColumn, ...] = (
     (None, None, "LATITUDE"),
     (None, None, "LONGITUDE"),
@@ -478,6 +487,22 @@ def _format_csv_value(value: Any) -> Any:
     return value
 
 
+def _common_csv_item_pair(
+    category: CategoryMessage | None,
+    item_type: DataItemType | None,
+) -> tuple[
+    tuple[CategoryMessage, DataItemType],
+    tuple[CategoryMessage, DataItemType],
+] | None:
+    for pair in _COMMON_CSV_DATA_ITEM_PAIRS:
+        is_common_marker = category is None and any(
+            pair_item_type is item_type for _, pair_item_type in pair
+        )
+        if (category, item_type) in pair or is_common_marker:
+            return pair
+    return None
+
+
 def _message_time_seconds(message: AsterixMessage) -> float | None:
     time_items = {DataItemType.I021_073, DataItemType.I048_140}
     for record in message.records:
@@ -537,13 +562,39 @@ def get_asterix_csv_columns(
                 column_discovery_order[column] = len(column_discovery_order)
             column_positions[column] = min(position, column_positions.get(column, position))
 
+    normalized_column_positions: dict[
+        tuple[CategoryMessage | None, DataItemType | None, str], int
+    ] = {}
+    normalized_column_discovery_order: dict[
+        tuple[CategoryMessage | None, DataItemType | None, str], int
+    ] = {}
+    for column, position in column_positions.items():
+        category, item_type, subfield_name = column
+        item_pair = _common_csv_item_pair(category, item_type)
+        if item_pair is not None and all(
+            (pair_category, pair_item_type, subfield_name) in column_positions
+            for pair_category, pair_item_type in item_pair
+        ):
+            column = (None, item_pair[0][1], subfield_name)
+        normalized_column_positions[column] = min(
+            position, normalized_column_positions.get(column, position)
+        )
+        normalized_column_discovery_order.setdefault(
+            column, column_discovery_order[
+                (category, item_type, subfield_name)
+            ]
+        )
+
     return sorted(
-        column_positions,
+        normalized_column_positions,
         key=lambda column: (
-            0 if column[0] is CategoryMessage.CAT021 else 1,
+            0
+            if column[0] is CategoryMessage.CAT021
+            or (column[0] is None and column[1] is not None)
+            else 1,
             data_item_order[column[1]],
-            column_positions[column],
-            column_discovery_order[column],
+            normalized_column_positions[column],
+            normalized_column_discovery_order[column],
         ),
     ) + list(WGS84_CSV_COLUMNS)
 
@@ -551,15 +602,29 @@ def get_asterix_csv_columns(
 def get_asterix_csv_header_rows(
     columns: list[CsvColumn],
 ) -> list[list[str]]:
+    category_headers = []
+    item_type_headers = []
+    for category, item_type, _ in columns:
+        if category is not None:
+            category_headers.append(category.name)
+            item_type_headers.append(
+                item_type.value if item_type is not None else ""
+            )
+        elif item_type is None:
+            category_headers.append("WGS84")
+            item_type_headers.append("")
+        else:
+            item_pair = _common_csv_item_pair(None, item_type)
+            assert item_pair is not None
+            category_headers.append(
+                "/".join(pair_category.name for pair_category, _ in item_pair)
+            )
+            item_type_headers.append(
+                " / ".join(pair_item_type.value for _, pair_item_type in item_pair)
+            )
     return [
-        [
-            category.name if category is not None else "WGS84"
-            for category, _, _ in columns
-        ],
-        [
-            item_type.value if item_type is not None else ""
-            for _, item_type, _ in columns
-        ],
+        category_headers,
+        item_type_headers,
         [subfield_name for _, _, subfield_name in columns],
     ]
 
@@ -643,9 +708,28 @@ def format_asterix_csv_row(
                 ]
             )
         else:
-            assert category is not None and item_type is not None
-            column = (category, item_type, subfield_name)
-            field_values = values.get(column, [])
+            assert item_type is not None
+            if category is None:
+                item_pair = _common_csv_item_pair(None, item_type)
+                assert item_pair is not None
+                source_item_type = next(
+                    (
+                        pair_item_type
+                        for pair_category, pair_item_type in item_pair
+                        if pair_category is message.category
+                    ),
+                    None,
+                )
+                field_values = (
+                    values.get(
+                        (message.category, source_item_type, subfield_name), []
+                    )
+                    if source_item_type is not None
+                    else []
+                )
+            else:
+                column = (category, item_type, subfield_name)
+                field_values = values.get(column, [])
             value = (
                 "N/D"
                 if not field_values
@@ -698,23 +782,19 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
         aircraft_in_region: set[str] = set()
         chunk_count = 0
         decoded_message_count = 0
-        with ProcessPoolExecutor() as executor:
-            decoded_chunks = executor.map(
-                decode_message_chunk, iter_asterix_chunks(data)
+        for chunk in iter_decoded_chunks(data):
+            chunk_count += 1
+            decoded_message_count += len(chunk)
+            filtered_chunk = filter_messages_to_region(
+                chunk, aircraft_in_region
             )
-            for chunk in decoded_chunks:
-                chunk_count += 1
-                decoded_message_count += len(chunk)
-                filtered_chunk = filter_messages_to_region(
-                    chunk, aircraft_in_region
-                )
-                messages.extend(filtered_chunk)
-                logger.debug(
-                    "Bloc %d: %d missatges descodificats, %d conservats",
-                    chunk_count,
-                    len(chunk),
-                    len(filtered_chunk),
-                )
+            messages.extend(filtered_chunk)
+            logger.debug(
+                "Bloc %d: %d missatges descodificats, %d conservats",
+                chunk_count,
+                len(chunk),
+                len(filtered_chunk),
+            )
 
         logger.info(
             "Filtratge completat: %d blocs, %d missatges descodificats, "
@@ -986,10 +1066,120 @@ def filter_messages_on_ground(
     return filtered_messages
 
 
-def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
+# Below this size, starting the worker processes costs more than it saves.
+PARALLEL_MIN_BYTES = 2 << 20
+
+
+def _chunk_size_for(data_len: int) -> int:
+    # About 4 chunks per worker (to balance the load), between 256 KiB and 4 MiB.
+    workers = os.cpu_count() or 1
+    return max(1 << 18, min(4 << 20, data_len // (workers * 4)))
+
+
+# Decoded messages are sent from the workers to the main process as nested
+# tuples of plain values (str/int/float/list/dict...) serialised with marshal,
+# and rebuilt into the real objects in the main process. Pickling the objects
+# directly calls __reduce__ in Python for every one of the millions of objects
+# and was several times slower than the decoding itself.
+_CATEGORY_BY_VALUE = {category.value: category for category in CategoryMessage}
+_ITEM_TYPE_BY_VALUE = {item_type.value: item_type for item_type in DataItemType}
+_FIELD_TYPE_BY_VALUE = {field_type.value: field_type for field_type in DataFieldType}
+
+
+def _encode_messages(messages: list[AsterixMessage]) -> list[tuple]:
+    return [
+        (
+            message.category.value,
+            message.length,
+            [
+                (
+                    record.fspec,
+                    [
+                        (
+                            field.item.item_type.value,
+                            field.field_type.value,
+                            [(s.pos, s.name, s.content) for s in field.item.content],
+                        )
+                        for field in record.fields
+                    ],
+                )
+                for record in message.records
+            ],
+        )
+        for message in messages
+    ]
+
+
+def _rebuild_messages(encoded: list[tuple]) -> list[AsterixMessage]:
+    category_by_value = _CATEGORY_BY_VALUE
+    item_type_by_value = _ITEM_TYPE_BY_VALUE
+    field_type_by_value = _FIELD_TYPE_BY_VALUE
+    return [
+        AsterixMessage(
+            category_by_value[category],
+            length,
+            [
+                DataRecord(
+                    fspec,
+                    [
+                        DataField(
+                            DataItem(
+                                item_type_by_value[item_type],
+                                [DataItemSubfield(pos, name, content) for pos, name, content in subfields],
+                            ),
+                            field_type_by_value[field_type],
+                        )
+                        for item_type, field_type, subfields in fields
+                    ],
+                )
+                for fspec, fields in records
+            ],
+        )
+        for category, length, records in encoded
+    ]
+
+
+def decode_message_chunk_for_transfer(chunk: bytes) -> tuple[bytes, bytes]:
+    # Runs in the worker processes.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        messages = decode_message_chunk(chunk)
+        try:
+            return b"M", marshal.dumps(_encode_messages(messages))
+        except ValueError:
+            # Some content is not marshal-able: fall back to pickling the objects.
+            return b"P", pickle.dumps(messages, protocol=pickle.HIGHEST_PROTOCOL)
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def load_message_chunk_from_transfer(payload: tuple[bytes, bytes]) -> list[AsterixMessage]:
+    kind, blob = payload
+    if kind == b"P":
+        return pickle.loads(blob)
+    return _rebuild_messages(marshal.loads(blob))
+
+
+def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
+    # Yields the decoded messages of each chunk, in file order.
+    if len(data) < PARALLEL_MIN_BYTES:
+        for chunk in iter_asterix_chunks(data):
+            yield decode_message_chunk(chunk)
+        return
+
     with ProcessPoolExecutor() as executor:
-        decoded_chunks = executor.map(decode_message_chunk, iter_asterix_chunks(data))
-        return [message for chunk in decoded_chunks for message in chunk]
+        payloads = executor.map(
+            decode_message_chunk_for_transfer,
+            iter_asterix_chunks(data, _chunk_size_for(len(data))),
+        )
+        for payload in payloads:
+            yield load_message_chunk_from_transfer(payload)
+
+
+def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
+    return [message for chunk in iter_decoded_chunks(data) for message in chunk]
 
 
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
@@ -1134,6 +1324,22 @@ def decode_records_message(
             if not fspec_octet & 1:
                 break
 
+        if aircraft_in_region is None:
+            # Fast path (no region filtering): locate and decode every item in a
+            # single pass, without building an intermediate list of offsets.
+            fields: list[DataField] = []
+            append_field = fields.append
+            for _, field_type, fixed_length, end_fn, end_param, decode_fn in present:
+                if fixed_length is not None:
+                    item_end = offset + fixed_length
+                else:
+                    item_end = end_fn(data, offset, end_param)
+                if decode_fn is not None:
+                    append_field(DataField(decode_fn(data[offset:item_end]), field_type))
+                offset = item_end
+            records.append(DataRecord(fspec, fields))
+            continue
+
         item_offsets: list[tuple[tuple, int, int]] = []
         for entry in present:
             _, _, fixed_length, end_fn, end_param, _ = entry
@@ -1143,16 +1349,6 @@ def decode_records_message(
                 item_end = end_fn(data, offset, end_param)
             item_offsets.append((entry, offset, item_end))
             offset = item_end
-
-        if aircraft_in_region is None:
-            fields: list[DataField] = []
-            for entry, item_start, item_end in item_offsets:
-                _, field_type, _, _, _, decode_fn = entry
-                if decode_fn is not None:
-                    item = decode_fn(data[item_start:item_end])
-                    fields.append(DataField(item, field_type))
-            records.append(DataRecord(fspec, fields))
-            continue
 
         identity_items: dict[DataItemType, DataItem] = {}
         identity_types = (
