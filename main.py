@@ -908,7 +908,11 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             category = chunk[offset]
             if category in CATEGORY_VALUES:
                 try:
-                    messages.append(decode_asterix_message(chunk, offset, end))
+                    message = decode_asterix_message(chunk, offset, end)
+                    # A message left without records (its first record was
+                    # discarded, already logged) carries no data: drop it.
+                    if message.records:
+                        messages.append(message)
                 except IndexError:
                     # A wrong item length made the decoder read past the end
                     # of the chunk: skip this message and keep going.
@@ -1340,7 +1344,8 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
                     compound_subfield_end_fns(spec.subfield_formats),
                 )
             else:
-                end_fn, end_param = compound_item_end, compound_octet_tables(spec.subfield_lengths)
+                end_fn = compound_item_end
+                end_param = (item_type, compound_octet_tables(spec.subfield_lengths))
         elif field_type is DataFieldType.LENGTH_INDICATED:
             end_fn = length_indicated_item_end
         else:
@@ -1452,27 +1457,50 @@ def repetitive_item_end(data: bytes, offset: int, repetition_size: int) -> int:
     return offset + 1 + data[offset] * repetition_size
 
 
+_UNDEFINED_SUBFIELD = -1
+
+
 def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
     # tables[k][octet] = total length of the subfields flagged by the k-th
-    # primary-subfield octet. Subfields without a known length count as 0.
+    # primary-subfield octet, or _UNDEFINED_SUBFIELD when that octet flags a
+    # subfield without a known length (the item length cannot be known).
     tables = []
     for k in range((len(subfield_lengths) + 6) // 7):
         lengths = subfield_lengths[k * 7:k * 7 + 7]
-        tables.append(tuple(
-            sum(length for length, bit in zip(lengths, FSPEC_BITS[octet]) if bit)
-            for octet in range(256)
-        ))
+        row = []
+        for octet in range(256):
+            bits = FSPEC_BITS[octet]
+            if any(bits[len(lengths):]):
+                row.append(_UNDEFINED_SUBFIELD)
+            else:
+                row.append(sum(length for length, bit in zip(lengths, bits) if bit))
+        tables.append(tuple(row))
     return tuple(tables)
 
 
-def compound_item_end(data: bytes, offset: int, octet_tables: tuple[tuple[int, ...], ...]) -> int:
+def compound_item_end(
+    data: bytes,
+    offset: int,
+    param: tuple[DataItemType, tuple[tuple[int, ...], ...]],
+) -> int:
+    item_type, octet_tables = param
     content_length = 0
     k = 0
     while True:
         octet = data[offset]
         offset += 1
-        if k < len(octet_tables):
-            content_length += octet_tables[k][octet]
+        # Octets past the defined ones may only carry the FX bit.
+        length = octet_tables[k][octet] if k < len(octet_tables) else (
+            _UNDEFINED_SUBFIELD if octet & 0xFE else 0
+        )
+        if length == _UNDEFINED_SUBFIELD:
+            first = k * 7 + 1
+            raise ValueError(
+                f"{item_type.value}: l'octet {k + 1} del subcamp primari indica "
+                f"subcamps sense definició (#{first}-#{first + 6}); "
+                "no es pot saber la longitud de l'item"
+            )
+        content_length += length
         k += 1
         if not octet & 1:
             return offset + content_length
@@ -1754,10 +1782,29 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TARGET IDENTIFICATION", content=target_identification)])
 
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
+    # `data` is exactly the REF (its first octet is its total length, LEN).
+    # Every read advances `offset`, so if the final offset does not exceed LEN
+    # all the reads stayed inside the REF. If it does, the Items Indicator
+    # announces more content than LEN holds: the REF is inconsistent and is
+    # dropped, but the rest of the record is kept.
+    try:
+        subfields, offset = _decode_ref_subfields(data)
+    except IndexError:
+        subfields, offset = [], None
+    if offset is None or offset > len(data):
+        logger.warning(
+            "I021/REF: el contingut indicat no cap en la longitud del camp "
+            "(LEN=%d); es descarta el REF d'aquest registre.",
+            data[0] if data else 0,
+        )
+        return DataItem(item_type, [])
+    return DataItem(item_type, subfields)
+
+
+def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
     subfields = []
 
-    # First octet: total length of the REF
-    length = data[0]
+    # First octet (data[0]) is LEN, checked by the caller.
 
     # Second octet: Items Indicator
     items_indicator = data[1]
@@ -1985,6 +2032,17 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         offset += 1
 
+        # The primary subfield may continue (FX=1). No subfields are defined
+        # beyond #6, so the extension octets are only consumed; their data
+        # would follow subfields #1-#6 and, MES being the last REF item, is
+        # simply left unread.
+        while fx:
+            extension = data[offset]
+            offset += 1
+            if extension & 0xFE:
+                mes_content["UNDEFINED SUBFIELDS"] = 1
+            fx = extension & 0b1
+
         # Subfield #1 - Mode 5 Summary
         if sum_present == 1:
             value = data[offset]
@@ -2080,7 +2138,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         subfields.append(DataItemSubfield(pos=mes_pos, name="MES", content=mes_content))
 
-    return DataItem(item_type, subfields)
+    return subfields, offset
 
 ######################  CAT048
 ######################  CAT048
