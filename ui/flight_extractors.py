@@ -4,7 +4,12 @@ import math
 from typing import Any
 
 import bootstrap_path  # noqa: F401  (makes `main` importable)
-from main import CategoryMessage, DataRecord, calculate_qnh_corrected_altitude
+from main import (
+    CategoryMessage,
+    DataRecord,
+    calculate_qnh_corrected_altitude,
+    record_time_seconds,
+)
 
 
 def get_item_values(record: DataRecord) -> dict[str, dict[str, Any]]:
@@ -28,8 +33,8 @@ def get_track_id(category: CategoryMessage, item_values: dict[str, dict[str, Any
 
     elif category == CategoryMessage.CAT048:
         address = item_values.get("I048/220", {}).get("AIRCRAFT ADDRESS")
-        if isinstance(address, int):
-            return f"icao:{address:06X}"
+        if isinstance(address, str) and address:
+            return f"icao:{address.upper()}"
         callsign = item_values.get("I048/240", {}).get("AIRCRAFT IDENTIFICATION")
         if isinstance(callsign, str) and callsign.strip():
             return f"callsign:{callsign.strip().upper()}"
@@ -45,16 +50,7 @@ def get_track_id(category: CategoryMessage, item_values: dict[str, dict[str, Any
 
 
 def get_timestamp(category: CategoryMessage, item_values: dict[str, dict[str, Any]]) -> float | None:
-    if category == CategoryMessage.CAT021:
-        value = item_values.get("I021/073", {}).get("TIME OF MESSAGE RECEPTION")
-    elif category == CategoryMessage.CAT048:
-        value = item_values.get("I048/140", {}).get("ABSOLUTE TIMESTAMPING")
-    else:
-        return None
-
-    if isinstance(value, list) and value:
-        value = value[0]
-    return float(value) if isinstance(value, (int, float)) else None
+    return record_time_seconds(category, item_values)
 
 
 def get_indicated_altitude(
@@ -121,8 +117,7 @@ def get_ground_speed(
     if category == CategoryMessage.CAT021:
         value = item_values.get("I021/160", {}).get("GROUND SPEED (kt)")
     elif category == CategoryMessage.CAT048:
-        value = item_values.get("I048/200", {}).get("CALCULATED GROUNDSPEED")
-        value = value * 3600 if isinstance(value, (int, float)) else value
+        value = item_values.get("I048/200", {}).get("CALCULATED GROUNDSPEED (kt)")
     else:
         return None
     return _finite_number(value)
@@ -135,7 +130,7 @@ def get_heading(
     if category == CategoryMessage.CAT021:
         value = item_values.get("I021/160", {}).get("TRUE TRACK ANGLE (deg)")
     elif category == CategoryMessage.CAT048:
-        value = item_values.get("I048/200", {}).get("CALCULATED HEADING")
+        value = item_values.get("I048/200", {}).get("CALCULATED HEADING (deg)")
     else:
         return None
     return _finite_number(value)
