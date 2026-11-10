@@ -5,8 +5,7 @@ from pathlib import Path
 
 AIRCRAFT_ICON_PATH = (
     Path(__file__).resolve().parent
-    / "aircraft_svgs"
-    / "737-max-8"
+    / "aircraft_svg"
     / "blueprint.svg"
 )
 
