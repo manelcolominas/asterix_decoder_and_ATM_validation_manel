@@ -416,16 +416,10 @@ INTERESTING_DATA_ITEMS = {
     DataItemType.I021_010,
     DataItemType.I021_040,
     DataItemType.I021_070,
-    DataItemType.I021_071,
     DataItemType.I021_073,
-    DataItemType.I021_077,
     DataItemType.I021_080,
-    DataItemType.I021_130,
     DataItemType.I021_131,
     DataItemType.I021_145,
-    DataItemType.I021_155,
-    DataItemType.I021_157,
-    DataItemType.I021_160,
     DataItemType.I021_170,
     DataItemType.I021_REF,
 
@@ -523,14 +517,10 @@ def _common_csv_item_pair(
 
 
 # Items that carry the time of a record, in order of preference, with the
-# subfield holding it. CAT021: time of reception of the position (073); if
-# missing, time of applicability of the position (071); as a last resort, time
-# of transmission of the ASTERIX report (077), which every record carries.
+# subfield holding it. CAT021: time of reception of the position (073).
 RECORD_TIME_ITEMS: dict[CategoryMessage, tuple[tuple[str, str], ...]] = {
     CategoryMessage.CAT021: (
         ("I021/073", "TIME OF MESSAGE RECEPTION"),
-        ("I021/071", "TIME OF APPLICABILITY FOR POSITION"),
-        ("I021/077", "TIME OF REPORT TRANSMISSION"),
     ),
     CategoryMessage.CAT048: (
         ("I048/140", "ABSOLUTE TIMESTAMPING"),
@@ -573,16 +563,10 @@ def get_asterix_csv_columns(
                 DataItemType.I021_010,
                 DataItemType.I021_040,
                 DataItemType.I021_070,
-                DataItemType.I021_071,
                 DataItemType.I021_073,
-                DataItemType.I021_077,
                 DataItemType.I021_080,
-                DataItemType.I021_130,
                 DataItemType.I021_131,
                 DataItemType.I021_145,
-                DataItemType.I021_155,
-                DataItemType.I021_157,
-                DataItemType.I021_160,
                 DataItemType.I021_170,
                 DataItemType.I021_REF,
                 DataItemType.I048_010,
@@ -685,10 +669,6 @@ def _wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
             position_values = get_item_values(
                 record, DataItemType.I021_131.value
             )
-            if position_values is None:
-                position_values = get_item_values(
-                    record, DataItemType.I021_130.value
-                )
             if position_values is not None:
                 latitude = position_values.get("LATITUDE")
                 longitude = position_values.get("LONGITUDE")
@@ -1032,9 +1012,7 @@ def filter_messages_to_region(
                 message.category == CategoryMessage.CAT021
                 and aircraft_id is not None
             ):
-                position = identity_items.get(
-                    DataItemType.I021_131
-                ) or identity_items.get(DataItemType.I021_130)
+                position = identity_items.get(DataItemType.I021_131)
 
                 if position is not None:
                     values = {
@@ -1670,16 +1648,6 @@ def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
 
     return DataItem(item_type, [DataItemSubfield(pos=0, name="MODE 3A", content=mode3a_octal)])
 
-def _decode_cat021_time(item_type: DataItemType, data: bytes, name: str) -> DataItem:
-    # 3-octet unsigned time of day, LSB = 1/128 s -> seconds since midnight (UTC)
-    return DataItem(item_type, [DataItemSubfield(pos=0, name=name, content=int.from_bytes(data[0:3], "big") / 128.0)])
-
-def decode_data_item_I021_071(item_type: DataItemType, data: bytes) -> DataItem:
-    return _decode_cat021_time(item_type, data, "TIME OF APPLICABILITY FOR POSITION")
-
-def decode_data_item_I021_077(item_type: DataItemType, data: bytes) -> DataItem:
-    return _decode_cat021_time(item_type, data, "TIME OF REPORT TRANSMISSION")
-
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Message Reception for Position: 3 octets forming an unsigned integer
     value = int.from_bytes(data[0:3], "big")
@@ -1708,94 +1676,10 @@ def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type,[DataItemSubfield(pos=0,name="LATITUDE",content=latitude),DataItemSubfield(pos=4,name="LONGITUDE",content=longitude)])
 
 
-def decode_data_item_I021_130(item_type: DataItemType, data: bytes) -> DataItem:
-    latitude_raw = int.from_bytes(data[0:3], byteorder="big", signed=True)
-    longitude_raw = int.from_bytes(data[3:6], byteorder="big", signed=True)
-    lsb = 180.0 / (2 ** 23)
-    latitude = latitude_raw * lsb
-    longitude = longitude_raw * lsb
-
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(pos=0, name="LATITUDE", content=latitude),
-            DataItemSubfield(pos=3, name="LONGITUDE", content=longitude),
-        ],
-    )
-
-
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
     flight_level = value / 4.0
     return DataItem(item_type, [DataItemSubfield(pos=0, name="FLIGHT LEVEL", content=flight_level)])
-
-
-def decode_data_item_I021_vertical_rate(
-    item_type: DataItemType,
-    data: bytes,
-    field_name: str,
-) -> DataItem:
-    value = int.from_bytes(data, "big")
-    range_exceeded = (value >> 15) & 1
-    rate = value & 0x7FFF
-    if rate & 0x4000:
-        rate -= 0x8000
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name=field_name,
-                content=rate * 6.25 if not range_exceeded else None,
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="RANGE EXCEEDED",
-                content=range_exceeded,
-            ),
-        ],
-    )
-
-
-def decode_data_item_I021_155(item_type: DataItemType, data: bytes) -> DataItem:
-    return decode_data_item_I021_vertical_rate(
-        item_type, data, "BAROMETRIC VERTICAL RATE (ft/min)"
-    )
-
-
-def decode_data_item_I021_157(item_type: DataItemType, data: bytes) -> DataItem:
-    return decode_data_item_I021_vertical_rate(
-        item_type, data, "GEOMETRIC VERTICAL RATE (ft/min)"
-    )
-
-
-def decode_data_item_I021_160(item_type: DataItemType, data: bytes) -> DataItem:
-    ground_speed_raw = int.from_bytes(data[0:2], "big")
-    speed_range_exceeded = (ground_speed_raw >> 15) & 1
-    ground_speed_nms = (ground_speed_raw & 0x7FFF) / 16384.0
-    track_angle_raw = int.from_bytes(data[2:4], "big")
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="GROUND SPEED (kt)",
-                content=ground_speed_nms * 3600
-                if not speed_range_exceeded
-                else None,
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="GROUND SPEED RANGE EXCEEDED",
-                content=speed_range_exceeded,
-            ),
-            DataItemSubfield(
-                pos=2,
-                name="TRUE TRACK ANGLE (deg)",
-                content=track_angle_raw * 360.0 / 65536.0,
-            ),
-        ],
-    )
 
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
@@ -2570,7 +2454,7 @@ def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
     heading_raw = int.from_bytes(data[2:4], byteorder="big")
 
-    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt; shown in kt like I021/160
+    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt; shown in kt
     groundspeed_kt = groundspeed_raw / 16384.0 * 3600
 
     # Calculated Heading: LSB = 360°/2^16 ≈ 0.0055°
@@ -2754,7 +2638,6 @@ def _cat048_position(
 CAT021_REGION_IDENTITY_ITEMS = frozenset(
     {
         DataItemType.I021_080,
-        DataItemType.I021_130,
         DataItemType.I021_131,
         DataItemType.I021_170,
     }
@@ -2902,16 +2785,10 @@ CAT021_ITEM_DECODERS = {
     DataItemType.I021_010: partial(decode_data_item_I021_010, DataItemType.I021_010),
     DataItemType.I021_040: partial(decode_data_item_I021_040, DataItemType.I021_040),
     DataItemType.I021_070: partial(decode_data_item_I021_070, DataItemType.I021_070),
-    DataItemType.I021_071: partial(decode_data_item_I021_071, DataItemType.I021_071),
     DataItemType.I021_073: partial(decode_data_item_I021_073, DataItemType.I021_073),
-    DataItemType.I021_077: partial(decode_data_item_I021_077, DataItemType.I021_077),
     DataItemType.I021_080: partial(decode_data_item_I021_080, DataItemType.I021_080),
-    DataItemType.I021_130: partial(decode_data_item_I021_130, DataItemType.I021_130),
     DataItemType.I021_131: partial(decode_data_item_I021_131, DataItemType.I021_131),
     DataItemType.I021_145: partial(decode_data_item_I021_145, DataItemType.I021_145),
-    DataItemType.I021_155: partial(decode_data_item_I021_155, DataItemType.I021_155),
-    DataItemType.I021_157: partial(decode_data_item_I021_157, DataItemType.I021_157),
-    DataItemType.I021_160: partial(decode_data_item_I021_160, DataItemType.I021_160),
     DataItemType.I021_170: partial(decode_data_item_I021_170, DataItemType.I021_170),
     DataItemType.I021_REF: partial(decode_data_item_I021_REF, DataItemType.I021_REF),
 }

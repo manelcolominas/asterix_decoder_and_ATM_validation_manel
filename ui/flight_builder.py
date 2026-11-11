@@ -112,9 +112,7 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                     indicated_altitude_ft
                 )
             if message.category == CategoryMessage.CAT021:
-                position_values = item_values.get(
-                    "I021/131"
-                ) or item_values.get("I021/130", {})
+                position_values = item_values.get("I021/131", {})
                 latitude = position_values.get("LATITUDE")
                 longitude = position_values.get("LONGITUDE")
             elif message.category == CategoryMessage.CAT048:

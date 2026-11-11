@@ -114,9 +114,8 @@ def get_ground_speed(
     category: CategoryMessage,
     item_values: dict[str, dict[str, Any]],
 ) -> float | None:
-    if category == CategoryMessage.CAT021:
-        value = item_values.get("I021/160", {}).get("GROUND SPEED (kt)")
-    elif category == CategoryMessage.CAT048:
+    # CAT021: not decoded; the UI estimates it from consecutive positions.
+    if category == CategoryMessage.CAT048:
         value = item_values.get("I048/200", {}).get("CALCULATED GROUNDSPEED (kt)")
     else:
         return None
@@ -127,9 +126,8 @@ def get_heading(
     category: CategoryMessage,
     item_values: dict[str, dict[str, Any]],
 ) -> float | None:
-    if category == CategoryMessage.CAT021:
-        value = item_values.get("I021/160", {}).get("TRUE TRACK ANGLE (deg)")
-    elif category == CategoryMessage.CAT048:
+    # CAT021: not decoded; the UI estimates it from consecutive positions.
+    if category == CategoryMessage.CAT048:
         value = item_values.get("I048/200", {}).get("CALCULATED HEADING (deg)")
     else:
         return None
@@ -140,19 +138,8 @@ def get_vertical_rate(
     category: CategoryMessage,
     item_values: dict[str, dict[str, Any]],
 ) -> float | None:
-    if category == CategoryMessage.CAT021:
-        geometric_rate = item_values.get("I021/157", {}).get(
-            "GEOMETRIC VERTICAL RATE (ft/min)"
-        )
-        barometric_rate = item_values.get("I021/155", {}).get(
-            "BAROMETRIC VERTICAL RATE (ft/min)"
-        )
-        value = (
-            geometric_rate
-            if _finite_number(geometric_rate) is not None
-            else barometric_rate
-        )
-    elif category == CategoryMessage.CAT048:
+    # CAT021: not decoded; the UI estimates it from consecutive positions.
+    if category == CategoryMessage.CAT048:
         mode_s_values = item_values.get("I048/250", {})
         value = mode_s_values.get("INERTIAL VERTICAL VELOCITY (ft/min)")
         if _finite_number(value) is None:
