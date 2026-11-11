@@ -39,6 +39,7 @@ import bootstrap_path  # noqa: F401  (makes `main` importable)
 from constants import WORLD_IMAGERY_ATTRIBUTION
 from flight import Flight, TrackPoint
 from flight_helpers import (
+    airport_playback_position_visible,
     flight_is_active,
     flight_label,
     flight_source_label,
@@ -229,6 +230,13 @@ class FlightWindow(QMainWindow):
         fit_map.setToolTip("F")
         fit_map.clicked.connect(self.fit_map)
         controls.addWidget(fit_map)
+        airport_button = QPushButton("Centra a l'Aeroport")
+        airport_button.setToolTip(
+            "Centra la càmera sobre l'aeroport de Barcelona per seguir "
+            "els enlairaments i els aterratges"
+        )
+        airport_button.clicked.connect(self.map_view.center_on_airport)
+        controls.addWidget(airport_button)
         self.labels_checkbox = QCheckBox("Mostra etiquetes")
         self.labels_checkbox.setChecked(True)
         self.labels_checkbox.toggled.connect(self.map_view.set_labels_visible)
@@ -792,14 +800,6 @@ class FlightWindow(QMainWindow):
         ]
 
     def update_map(self, *_args: object, fit: bool = False) -> None:
-        selected = self.selected_flights()
-        point_count = sum(len(points) for _, points in selected)
-        self.metrics.setText(
-            f"Vols descodificats: {self.total_flights}\n"
-            f"Vols al mapa: {len(selected)}\n"
-            f"Punts de trajectòria: {point_count}\n"
-            f"Missatges ASTERIX: {len(self.asterix_messages)}"
-        )
         self.render_playback_frame(fit=fit)
 
     def render_playback_frame(self, fit: bool = False) -> None:
@@ -838,14 +838,35 @@ class FlightWindow(QMainWindow):
             visible_ids=selected_ids,
             playback=True,
         )
+        self.update_playback_markers()
+        visible_active_flights = [
+            flight
+            for flight in active_flights
+            if flight.track_id in self._current_positions
+        ]
+        self._sync_flight_list(visible_active_flights)
+        self.update_selection_details()
+        selected = self.selected_flights()
+        point_count = sum(len(points) for _, points in selected)
+        self.metrics.setText(
+            f"Vols descodificats: {self.total_flights}\n"
+            f"Vols al mapa: {len(selected)}\n"
+            f"Punts de trajectòria: {point_count}\n"
+            f"Missatges ASTERIX: {len(self.asterix_messages)}"
+        )
         if fit:
+            visible_selected = self.selected_flights()
+            visible_selected_ids = {
+                flight.track_id for flight, _ in visible_selected
+            }
             history_points = [
                 point
-                for flight, points in self.selected_flights()
+                for flight, points in visible_selected
                 for point in points
             ]
-            self.map_view.fit_to_flights(selected_ids, history_points)
-        self.update_playback_markers()
+            self.map_view.fit_to_flights(
+                visible_selected_ids, history_points
+            )
         self.update_timeline_label()
 
     def _sync_flight_list(self, active_flights: list[Flight]) -> None:
@@ -956,6 +977,8 @@ class FlightWindow(QMainWindow):
                         if point.heading_deg is not None
                         else track_heading([preceding, previous])
                     )
+            if not airport_playback_position_visible(point, heading):
+                continue
             positions[track_id] = (point, heading)
 
 
@@ -1190,6 +1213,9 @@ class FlightWindow(QMainWindow):
         self._seek_playback(1)
 
     def fit_map(self) -> None:
+        self._fit_to_selected_flights()
+
+    def _fit_to_selected_flights(self) -> None:
         selected = self.selected_flights()
         selected_ids = {flight.track_id for flight, _ in selected}
         history_points = [point for _, points in selected for point in points]

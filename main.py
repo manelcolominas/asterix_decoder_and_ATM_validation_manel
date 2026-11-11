@@ -196,12 +196,18 @@ class DataItemSubfield:
 
 
 class DataItemTypeSpec:
-    def __init__(self, field_type: DataFieldType, length: int | None = None, repetition_size: int | None = None, subfield_lengths: tuple[int, ...] = (), max_octets: int | None = None):
+    # For COMPOUND items whose subfields all have a fixed length, use
+    # subfield_lengths. When some subfield has a variable length, use
+    # subfield_formats instead: one (field_type, size) pair per subfield, where
+    # size is the length for FIXED, the repetition size for REPETITIVE and None
+    # for EXTENDED.
+    def __init__(self, field_type: DataFieldType, length: int | None = None, repetition_size: int | None = None, subfield_lengths: tuple[int, ...] = (), max_octets: int | None = None, subfield_formats: tuple[tuple[DataFieldType, int | None], ...] | None = None):
         self.field_type = field_type
         self.length = length
         self.repetition_size = repetition_size
         self.subfield_lengths = subfield_lengths
         self.max_octets = max_octets
+        self.subfield_formats = subfield_formats
 
 
 ITEM_SPECS = {
@@ -249,10 +255,19 @@ ITEM_SPECS = {
 
     DataItemType.I021_146: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_148: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-    DataItemType.I021_110: DataItemTypeSpec(field_type=DataFieldType.COMPOUND),
+    # Trajectory Intent: #1 TIS (extended 1+), #2 TID (repetitive 1 + N*15)
+    DataItemType.I021_110: DataItemTypeSpec(
+        field_type=DataFieldType.COMPOUND,
+        subfield_formats=(
+            (DataFieldType.EXTENDED, None),
+            (DataFieldType.REPETITIVE, 15),
+        ),
+    ),
     DataItemType.I021_016: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
 
     DataItemType.I021_008: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
+    # At most 2 octets: CAT021 v2.1 §5.2.40 says the LSB of the first extension
+    # is not an FX bit (bits 4/1 are L+W), so FX must not be followed there.
     DataItemType.I021_271: DataItemTypeSpec(field_type=DataFieldType.EXTENDED, max_octets=2),
     DataItemType.I021_132: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I021_250: DataItemTypeSpec(field_type=DataFieldType.REPETITIVE, repetition_size=8),
@@ -289,7 +304,14 @@ ITEM_SPECS = {
 
     DataItemType.I048_100: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
     DataItemType.I048_110: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-    DataItemType.I048_120: DataItemTypeSpec(field_type=DataFieldType.EXTENDED),
+    # Radial Doppler Speed: #1 CAL (fixed 2), #2 RDS (repetitive 1 + N*6)
+    DataItemType.I048_120: DataItemTypeSpec(
+        field_type=DataFieldType.COMPOUND,
+        subfield_formats=(
+            (DataFieldType.FIXED, 2),
+            (DataFieldType.REPETITIVE, 6),
+        ),
+    ),
     DataItemType.I048_260: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=7),
 
     DataItemType.I048_055: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
@@ -396,12 +418,8 @@ INTERESTING_DATA_ITEMS = {
     DataItemType.I021_070,
     DataItemType.I021_073,
     DataItemType.I021_080,
-    DataItemType.I021_130,
     DataItemType.I021_131,
     DataItemType.I021_145,
-    DataItemType.I021_155,
-    DataItemType.I021_157,
-    DataItemType.I021_160,
     DataItemType.I021_170,
     DataItemType.I021_REF,
 
@@ -441,11 +459,14 @@ def run_pipeline(
     )
     data = read_asterix_messages_bytes(binary_file_path)
     logger.info("Fitxer llegit: %d bytes", len(data))
+    # Records of aircraft/vehicles on the ground (CAT021 GBS=1) are discarded
+    # exactly once: the region filter already drops them before they can update
+    # the region state, so only the unfiltered path needs filter_messages_on_ground.
     if filter_to_region:
         asterix_messages = decode_asterix_messages_in_region(data)
     else:
-        asterix_messages = decode_asterix_messages(data)
-    asterix_messages = filter_messages_on_ground(asterix_messages)
+        asterix_messages = filter_messages_on_ground(decode_asterix_messages(data))
+    add_corrected_altitudes(asterix_messages)
     logger.info(
         "Fi de descodificació: %d missatges resultants",
         len(asterix_messages),
@@ -457,14 +478,7 @@ def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMes
     for record in message.records:
         for field in record.fields:
             for subfield in field.item.content:
-                content = subfield.content
-                if (
-                    field.item.item_type is DataItemType.I048_140
-                    and isinstance(content, list)
-                    and len(content) == 1
-                ):
-                    content = content[0]
-                pending = [(subfield.name, content)]
+                pending = [(subfield.name, subfield.content)]
                 while pending:
                     name, content = pending.pop()
                     if isinstance(content, dict):
@@ -475,6 +489,140 @@ def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMes
                     else:
                         column = (message.category, field.item.item_type, name)
                         yield column, subfield.pos, content
+
+
+# Text shown in the CSV / messages table for coded subfield values, taken
+# literally from CAT048 v1.31. Only the display changes: the decoded content
+# stays numeric because the filters compare those numbers (TYP, RAB, V, G...).
+_NO_YES = {0: "No", 1: "Yes"}
+_EP_VAL = {
+    0: "{0} not populated",
+    1: "{0} not populated",
+    2: "{0} populated, not available",
+    3: "{0} populated, available",
+}
+CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
+    # I048/020 Target Report Descriptor
+    (DataItemType.I048_020, "TYP"): {
+        0: "No detection",
+        1: "Single PSR detection",
+        2: "Single SSR detection",
+        3: "SSR + PSR detection",
+        4: "Single ModeS All-Call",
+        5: "Single ModeS Roll-Call",
+        6: "ModeS All-Call + PSR",
+        7: "ModeS Roll-Call + PSR",
+    },
+    (DataItemType.I048_020, "SIM"): {0: "Actual target report", 1: "Simulated target report"},
+    (DataItemType.I048_020, "RDP"): {0: "Report from RDP Chain 1", 1: "Report from RDP Chain 2"},
+    (DataItemType.I048_020, "SPI"): {0: "Absence of SPI", 1: "Special Position Identification"},
+    (DataItemType.I048_020, "RAB"): {
+        0: "Report from aircraft transponder",
+        1: "Report from field monitor (fixed transponder)",
+    },
+    (DataItemType.I048_020, "TST"): {0: "Real target report", 1: "Test target report"},
+    (DataItemType.I048_020, "ERR"): {0: "No Extended Range", 1: "Extended Range present"},
+    (DataItemType.I048_020, "XPP"): {0: "No X-Pulse present", 1: "X-Pulse present"},
+    (DataItemType.I048_020, "ME"): {0: "No military emergency", 1: "Military emergency"},
+    (DataItemType.I048_020, "MI"): {0: "No military identification", 1: "Military identification"},
+    (DataItemType.I048_020, "FOE/FRI"): {
+        0: "No Mode 4 interrogation",
+        1: "Friendly target",
+        2: "Unknown target",
+        3: "No reply",
+    },
+    (DataItemType.I048_020, "ADSB"): {k: v.format("ADSB") for k, v in _EP_VAL.items()},
+    (DataItemType.I048_020, "SCN"): {k: v.format("SCN") for k, v in _EP_VAL.items()},
+    (DataItemType.I048_020, "PAI"): {k: v.format("PAI") for k, v in _EP_VAL.items()},
+    # I048/070 Mode-3/A Code in Octal Representation
+    (DataItemType.I048_070, "V"): {0: "Code validated", 1: "Code not validated"},
+    (DataItemType.I048_070, "G"): {0: "Default", 1: "Garbled code"},
+    (DataItemType.I048_070, "L"): {
+        0: "Mode-3/A code derived from the reply of the transponder",
+        1: "Mode-3/A code not extracted during the last scan",
+    },
+    # I048/170 Track Status
+    (DataItemType.I048_170, "CNF"): {0: "Confirmed Track", 1: "Tentative Track"},
+    (DataItemType.I048_170, "RAD"): {
+        0: "Combined Track",
+        1: "PSR Track",
+        2: "SSR/Mode S Track",
+        3: "Invalid",
+    },
+    (DataItemType.I048_170, "DOU"): {
+        0: "Normal confidence",
+        1: "Low confidence in plot to track association",
+    },
+    (DataItemType.I048_170, "MAH"): {
+        0: "No horizontal man. sensed",
+        1: "Horizontal man. sensed",
+    },
+    (DataItemType.I048_170, "CDM"): {
+        0: "Maintaining",
+        1: "Climbing",
+        2: "Descending",
+        3: "Unknown",
+    },
+    (DataItemType.I048_170, "TRE"): {
+        0: "Track still alive",
+        1: "End of track lifetime (last report for this track)",
+    },
+    (DataItemType.I048_170, "GHO"): {0: "True target track", 1: "Ghost target track"},
+    (DataItemType.I048_170, "SUP"): _NO_YES,
+    (DataItemType.I048_170, "TCC"): {
+        0: "Tracking performed in 'Radar Plane' (no slant range correction nor stereographical projection)",
+        1: "Slant range correction and projection to a 2D reference plane tangential to the earth model at the radar site",
+    },
+    # I048/230 Communications/ACAS Capability and Flight Status
+    (DataItemType.I048_230, "COM"): {
+        0: "No communications capability (surveillance only)",
+        1: "Comm. A and Comm. B capability",
+        2: "Comm. A, Comm. B and Uplink ELM",
+        3: "Comm. A, Comm. B, Uplink ELM and Downlink ELM",
+        4: "Level 5 Transponder capability",
+        5: "Not assigned",
+        6: "Not assigned",
+        7: "Not assigned",
+    },
+    (DataItemType.I048_230, "STAT"): {
+        0: "No alert, no SPI, aircraft airborne",
+        1: "No alert, no SPI, aircraft on ground",
+        2: "Alert, no SPI, aircraft airborne",
+        3: "Alert, no SPI, aircraft on ground",
+        4: "Alert, SPI, aircraft airborne or on ground",
+        5: "No alert, SPI, aircraft airborne or on ground",
+        6: "Not assigned",
+        7: "Unknown",
+    },
+    (DataItemType.I048_230, "SI"): {0: "SI-Code Capable", 1: "II-Code Capable"},
+    (DataItemType.I048_230, "MSSC"): _NO_YES,
+    (DataItemType.I048_230, "ARC"): {0: "100 ft resolution", 1: "25 ft resolution"},
+    (DataItemType.I048_230, "AIC"): _NO_YES,
+}
+
+# Time-of-day columns (seconds since midnight UTC), shown as hh:mm:ss.sss.
+CSV_TIME_COLUMNS = frozenset({
+    (DataItemType.I021_073, "TIME OF MESSAGE RECEPTION"),
+    (DataItemType.I048_140, "ABSOLUTE TIMESTAMPING"),
+})
+
+
+def format_time_of_day(seconds: float) -> str:
+    total_ms = round(seconds * 1000)
+    hours, rest = divmod(total_ms, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours % 24:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+
+
+def _display_value(item_type: DataItemType, subfield_name: str, value: Any) -> Any:
+    # Value as shown to the user: coded values as their text, times as hh:mm:ss.
+    labels = CSV_VALUE_LABELS.get((item_type, subfield_name))
+    if labels is not None and isinstance(value, int):
+        return labels.get(value, value)
+    if (item_type, subfield_name) in CSV_TIME_COLUMNS and isinstance(value, (int, float)):
+        return format_time_of_day(value)
+    return value
 
 
 def _format_csv_value(value: Any) -> Any:
@@ -503,18 +651,40 @@ def _common_csv_item_pair(
     return None
 
 
+# Items that carry the time of a record, in order of preference, with the
+# subfield holding it. CAT021: time of reception of the position (073).
+RECORD_TIME_ITEMS: dict[CategoryMessage, tuple[tuple[str, str], ...]] = {
+    CategoryMessage.CAT021: (
+        ("I021/073", "TIME OF MESSAGE RECEPTION"),
+    ),
+    CategoryMessage.CAT048: (
+        ("I048/140", "ABSOLUTE TIMESTAMPING"),
+    ),
+}
+
+
+def record_time_seconds(
+    category: CategoryMessage, item_values: dict[str, dict[str, Any]]
+) -> float | None:
+    # item_values: {item type value: {subfield name: content}} of one record.
+    for item_type, subfield_name in RECORD_TIME_ITEMS.get(category, ()):
+        value = item_values.get(item_type, {}).get(subfield_name)
+        if isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
 def _message_time_seconds(message: AsterixMessage) -> float | None:
-    time_items = {DataItemType.I021_073, DataItemType.I048_140}
     for record in message.records:
-        for field in record.fields:
-            if field.item.item_type not in time_items:
-                continue
-            for subfield in field.item.content:
-                value = subfield.content
-                if isinstance(value, (list, tuple)) and value:
-                    value = value[0]
-                if isinstance(value, (int, float)):
-                    return float(value)
+        item_values = {
+            field.item.item_type.value: {
+                subfield.name: subfield.content for subfield in field.item.content
+            }
+            for field in record.fields
+        }
+        value = record_time_seconds(message.category, item_values)
+        if value is not None:
+            return value
     return None
 
 
@@ -532,9 +702,6 @@ def get_asterix_csv_columns(
                 DataItemType.I021_080,
                 DataItemType.I021_131,
                 DataItemType.I021_145,
-                DataItemType.I021_155,
-                DataItemType.I021_157,
-                DataItemType.I021_160,
                 DataItemType.I021_170,
                 DataItemType.I021_REF,
                 DataItemType.I048_010,
@@ -637,10 +804,6 @@ def _wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
             position_values = get_item_values(
                 record, DataItemType.I021_131.value
             )
-            if position_values is None:
-                position_values = get_item_values(
-                    record, DataItemType.I021_130.value
-                )
             if position_values is not None:
                 latitude = position_values.get("LATITUDE")
                 longitude = position_values.get("LONGITUDE")
@@ -730,6 +893,10 @@ def format_asterix_csv_row(
             else:
                 column = (category, item_type, subfield_name)
                 field_values = values.get(column, [])
+            field_values = [
+                _display_value(item_type, subfield_name, field_value)
+                for field_value in field_values
+            ]
             value = (
                 "N/D"
                 if not field_values
@@ -746,7 +913,7 @@ def export_asterix_messages_csv(
     csv_path: Path,
     columns: list[CsvColumn] | None = None,
 ) -> None:
-    asterix_messages = filter_messages_on_ground(asterix_messages)
+    # The messages come from run_pipeline, which already removed the GBS=1 records.
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
@@ -824,6 +991,15 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
 
         if length < MIN_MESSAGE_LENGTH or offset + length > data_len:
             # Longitud invàlida o missatge truncat: s'ignora i s'atura la lectura.
+            logger.warning(
+                "Lectura aturada a l'octet %d de %d: el missatge indica una "
+                "longitud de %d octets, que no és vàlida o supera el final "
+                "del fitxer. Es descarten els %d octets restants.",
+                offset,
+                data_len,
+                length,
+                data_len - offset,
+            )
             break
 
         offset += length
@@ -842,6 +1018,7 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
     gc.disable()
     try:
         messages: list[AsterixMessage] = []
+        skipped_categories: dict[int, int] = {}
         offset = 0
         chunk_len = len(chunk)
         while offset + MIN_MESSAGE_LENGTH <= chunk_len:
@@ -852,8 +1029,41 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             end = offset + length
             category = chunk[offset]
             if category in CATEGORY_VALUES:
-                messages.append(decode_asterix_message(chunk, offset, end))
+                try:
+                    message = decode_asterix_message(chunk, offset, end)
+                    # A message left without records (its first record was
+                    # discarded, already logged) carries no data: drop it.
+                    if message.records:
+                        messages.append(message)
+                except IndexError:
+                    # A wrong item length made the decoder read past the end
+                    # of the chunk: skip this message and keep going.
+                    logger.warning(
+                        "CAT%03d: missatge a l'octet %d descartat; la lectura "
+                        "dels items supera el final de les dades.",
+                        category,
+                        offset,
+                    )
+                except ValueError as error:
+                    # An FRN or subfield without a definition: the length of
+                    # the item is unknown, so the rest of the message cannot be
+                    # read. Skip this message and keep going.
+                    logger.warning(
+                        "CAT%03d: missatge a l'octet %d descartat; %s",
+                        category,
+                        offset,
+                        error,
+                    )
+            else:
+                skipped_categories[category] = skipped_categories.get(category, 0) + 1
             offset = end
+        # One summary line per chunk instead of one line per skipped message.
+        for category, count in sorted(skipped_categories.items()):
+            logger.warning(
+                "CAT%03d: %d missatges ignorats; categoria no suportada.",
+                category,
+                count,
+            )
         return messages
     finally:
         if gc_was_enabled:
@@ -935,56 +1145,46 @@ def filter_messages_to_region(
                     continue
 
             aircraft_id = _region_aircraft_id(message.category, identity_items)
-            was_in_region = aircraft_id in aircraft_in_region
 
-            if (
-                message.category == CategoryMessage.CAT021
-                and aircraft_id is not None
-            ):
-                position = identity_items.get(
-                    DataItemType.I021_131
-                ) or identity_items.get(DataItemType.I021_130)
-
+            # WGS-84 position of this record, if it has one.
+            coordinates = None
+            if message.category == CategoryMessage.CAT021:
+                position = identity_items.get(DataItemType.I021_131)
                 if position is not None:
                     values = {
                         field.name: field.content for field in position.content
                     }
                     latitude = values.get("LATITUDE")
                     longitude = values.get("LONGITUDE")
-
                     if isinstance(latitude, (int, float)) and isinstance(
                         longitude, (int, float)
                     ):
-                        if is_inside_region(latitude, longitude):
-                            aircraft_in_region.add(aircraft_id)
-                        else:
-                            aircraft_in_region.discard(aircraft_id)
-
-            elif (
-                message.category == CategoryMessage.CAT048
-                and aircraft_id is not None
-            ):
+                        coordinates = (latitude, longitude)
+            elif message.category == CategoryMessage.CAT048:
                 coordinates = _cat048_position(identity_items)
 
-                if coordinates is not None:
-                    if is_inside_region(*coordinates):
+            # A record with a position is kept only if that position is inside
+            # the region (records outside it must not reach the CSV). A record
+            # without a position is kept if its aircraft was inside the region
+            # at its last known position.
+            if coordinates is not None:
+                inside = is_inside_region(*coordinates)
+                if aircraft_id is not None:
+                    if inside:
                         aircraft_in_region.add(aircraft_id)
                     else:
                         aircraft_in_region.discard(aircraft_id)
-
-            keep_record = aircraft_id in aircraft_in_region or (
-                message.category
-                in (CategoryMessage.CAT021, CategoryMessage.CAT048)
-                and was_in_region
-            ) or is_fixed_transponder
+                keep_record = inside
+            else:
+                keep_record = aircraft_id in aircraft_in_region
 
             if keep_record:
-                if is_fixed_transponder:
-                    reason = "l'informe prové d'un transponder fix"
-                elif aircraft_id in aircraft_in_region:
-                    reason = "l'aeronau és dins la regió"
+                if coordinates is None:
+                    reason = "sense posició; l'aeronau era dins la regió"
+                elif is_fixed_transponder:
+                    reason = "transponder fix dins la regió"
                 else:
-                    reason = "l'aeronau ja havia estat dins la regió"
+                    reason = "la posició és dins la regió"
 
                 logger.debug(
                     f"CONSERVAT CAT{message.category}, registre "
@@ -995,8 +1195,8 @@ def filter_messages_to_region(
             else:
                 logger.debug(
                     f"DESCARTAT CAT{message.category}, registre "
-                    f"{record_number}: l'aeronau no és dins la regió "
-                    f"ni hi havia estat abans; identificador={aircraft_id}."
+                    f"{record_number}: fora de la regió; "
+                    f"identificador={aircraft_id}."
                 )
                 discarded_record_count += 1
 
@@ -1192,7 +1392,6 @@ def decode_asterix_message(
     data: bytes,
     start: int = 0,
     end: int | None = None,
-    aircraft_in_region: set[str] | None = None,
 ) -> AsterixMessage:
     # Decodes the message that starts at data[start]. Working with offsets into
     # the original buffer avoids copying every message and its payload.
@@ -1201,9 +1400,7 @@ def decode_asterix_message(
         end = start + length
 
     category = CategoryMessage(data[start])
-    records = decode_records_message(
-        category, data, start + 3, end, aircraft_in_region
-    )
+    records = decode_records_message(category, data, start + 3, end)
 
     return AsterixMessage(category, length, records)
 
@@ -1261,7 +1458,15 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
         elif field_type is DataFieldType.REPETITIVE:
             end_fn, end_param = repetitive_item_end, spec.repetition_size
         elif field_type is DataFieldType.COMPOUND:
-            end_fn, end_param = compound_item_end, compound_octet_tables(spec.subfield_lengths)
+            if spec.subfield_formats is not None:
+                end_fn = compound_variable_item_end
+                end_param = (
+                    item_type,
+                    compound_subfield_end_fns(spec.subfield_formats),
+                )
+            else:
+                end_fn = compound_item_end
+                end_param = (item_type, compound_octet_tables(spec.subfield_lengths))
         elif field_type is DataFieldType.LENGTH_INDICATED:
             end_fn = length_indicated_item_end
         else:
@@ -1269,7 +1474,6 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
 
         decode_fn = None
         if item_type in INTERESTING_DATA_ITEMS:
-            # Look up the function corresponding to `item_type` in the `item_decoders` dictionary; if it does not exist, use `decode_data_item_not_implemented`.
             decode_fn = item_decoders.get(item_type, None)
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
@@ -1299,7 +1503,6 @@ def decode_records_message(
     data: bytes,
     offset: int = 0,
     end: int | None = None,
-    aircraft_in_region: set[str] | None = None,
 ) -> list[DataRecord]:
     if end is None:
         end = len(data)
@@ -1320,147 +1523,51 @@ def decode_records_message(
             fspec += fspec_bits[fspec_octet]
             if k < dispatch_len:
                 present += dispatch[k][fspec_octet]
+            elif fspec_octet & 0xFE:
+                # Presence bits beyond the UAP: the length of those items is
+                # unknown, so the record cannot be read.
+                raise ValueError(
+                    f"{category.name}: l'octet {k + 1} de l'FSPEC indica "
+                    f"FRN més enllà de l'UAP (FRN > {dispatch_len * 7}); "
+                    "no es pot descodificar la resta del registre"
+                )
             k += 1
             if not fspec_octet & 1:
                 break
 
-        if aircraft_in_region is None:
-            # Fast path (no region filtering): locate and decode every item in a
-            # single pass, without building an intermediate list of offsets.
-            fields: list[DataField] = []
-            append_field = fields.append
-            for _, field_type, fixed_length, end_fn, end_param, decode_fn in present:
-                if fixed_length is not None:
-                    item_end = offset + fixed_length
-                else:
-                    item_end = end_fn(data, offset, end_param)
-                if decode_fn is not None:
-                    append_field(DataField(decode_fn(data[offset:item_end]), field_type))
-                offset = item_end
-            records.append(DataRecord(fspec, fields))
-            continue
-
-        item_offsets: list[tuple[tuple, int, int]] = []
-        for entry in present:
-            _, _, fixed_length, end_fn, end_param, _ = entry
+        fields: list[DataField] = []
+        append_field = fields.append
+        for _, field_type, fixed_length, end_fn, end_param, decode_fn in present:
             if fixed_length is not None:
                 item_end = offset + fixed_length
             else:
                 item_end = end_fn(data, offset, end_param)
-            item_offsets.append((entry, offset, item_end))
+            # Items without a decoder (not interesting) are skipped, never sliced.
+            if decode_fn is not None:
+                append_field(DataField(decode_fn(data[offset:item_end]), field_type))
             offset = item_end
-
-        identity_items: dict[DataItemType, DataItem] = {}
-        identity_types = (
-            CAT021_REGION_IDENTITY_ITEMS
-            if category == CategoryMessage.CAT021
-            else CAT048_REGION_IDENTITY_ITEMS
-        )
-        for entry, item_start, item_end in item_offsets:
-            item_type, _, _, _, _, decode_fn = entry
-            if item_type in identity_types and decode_fn is not None:
-                identity_items[item_type] = decode_fn(data[item_start:item_end])
-
-        if category == CategoryMessage.CAT048:
-            report_descriptor = identity_items.get(DataItemType.I048_020)
-            report_type = (
-                next(
-                    (
-                        field.content
-                        for field in report_descriptor.content
-                        if field.name == "TYP"
-                    ),
-                    None,
-                )
-                if report_descriptor is not None
-                else None
-            )
-            report_origin = (
-                next(
-                    (
-                        field.content
-                        for field in report_descriptor.content
-                        if field.name == "RAB"
-                    ),
-                    None,
-                )
-                if report_descriptor is not None
-                else None
-            )
-            is_fixed_transponder = is_cat048_fixed_transponder_report(
-                report_origin
-            )
-            if (
-                not is_cat048_aircraft_report(report_type)
-                and not is_fixed_transponder
-            ):
-                continue
-        else:
-            is_fixed_transponder = False
-
-        aircraft_id = _region_aircraft_id(category, identity_items)
-        was_in_region = aircraft_id in aircraft_in_region
-        if category == CategoryMessage.CAT021 and aircraft_id is not None:
-            position = identity_items.get(
-                DataItemType.I021_131
-            ) or identity_items.get(DataItemType.I021_130)
-            if position is not None:
-                values = {field.name: field.content for field in position.content}
-                latitude = values.get("LATITUDE")
-                longitude = values.get("LONGITUDE")
-                if isinstance(latitude, (int, float)) and isinstance(
-                    longitude, (int, float)
-                ):
-                    if is_inside_region(latitude, longitude):
-                        aircraft_in_region.add(aircraft_id)
-                    else:
-                        aircraft_in_region.discard(aircraft_id)
-        elif category == CategoryMessage.CAT048 and aircraft_id is not None:
-            coordinates = _cat048_position(identity_items)
-            if coordinates is not None:
-                if is_inside_region(*coordinates):
-                    aircraft_in_region.add(aircraft_id)
-                else:
-                    aircraft_in_region.discard(aircraft_id)
-
-        if (
-            aircraft_id not in aircraft_in_region
-            and not was_in_region
-            and not is_fixed_transponder
-        ):
-            continue
-
-        fields = []
-        for entry, item_start, item_end in item_offsets:
-            item_type, field_type, _, _, _, decode_fn = entry
-            if decode_fn is None:
-                continue
-            item = identity_items.get(item_type)
-            if item is None:
-                item = decode_fn(data[item_start:item_end])
-            fields.append(DataField(item, field_type))
-
+        if offset > end:
+            _log_record_overrun(category, len(records) + 1, offset, end)
+            break
         records.append(DataRecord(fspec, fields))
 
     return records
 
 
-def parse_fspec(data: bytes, offset: int) -> tuple[list[int], int]:
-    fspec: list[int] = []
-    while True:
-        fspec_octet = data[offset]
-        offset += 1
-        fspec += FSPEC_BITS[fspec_octet]
-        if not fspec_octet & 1:
-            return fspec, offset
-
-
-def map_frn_to_item_type(category: CategoryMessage,frn: int) -> DataItemType:
-    return FRN_MAPS.get(category, {}).get(frn)
-
-
-def get_field_type(item_type: DataItemType) -> DataFieldType:
-    return ITEM_SPECS[item_type].field_type
+def _log_record_overrun(
+    category: CategoryMessage, record_number: int, offset: int, end: int
+) -> None:
+    logger.warning(
+        "%s, registre %d: els items llegits acaben a l'octet %d però el "
+        "missatge acaba a l'octet %d (%d octets de més). Alguna longitud "
+        "d'item no quadra amb les dades; es descarta el registre i la resta "
+        "del missatge.",
+        category.name,
+        record_number,
+        offset,
+        end,
+        offset - end,
+    )
 
 
 # Variable-length items: each function returns the offset where the item that
@@ -1479,34 +1586,115 @@ def repetitive_item_end(data: bytes, offset: int, repetition_size: int) -> int:
     return offset + 1 + data[offset] * repetition_size
 
 
+_UNDEFINED_SUBFIELD = -1
+
+
 def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
     # tables[k][octet] = total length of the subfields flagged by the k-th
-    # primary-subfield octet. Subfields without a known length count as 0.
+    # primary-subfield octet, or _UNDEFINED_SUBFIELD when that octet flags a
+    # subfield without a known length (the item length cannot be known).
     tables = []
     for k in range((len(subfield_lengths) + 6) // 7):
         lengths = subfield_lengths[k * 7:k * 7 + 7]
-        tables.append(tuple(
-            sum(length for length, bit in zip(lengths, FSPEC_BITS[octet]) if bit)
-            for octet in range(256)
-        ))
+        row = []
+        for octet in range(256):
+            bits = FSPEC_BITS[octet]
+            if any(bits[len(lengths):]):
+                row.append(_UNDEFINED_SUBFIELD)
+            else:
+                row.append(sum(length for length, bit in zip(lengths, bits) if bit))
+        tables.append(tuple(row))
     return tuple(tables)
 
 
-def compound_item_end(data: bytes, offset: int, octet_tables: tuple[tuple[int, ...], ...]) -> int:
+def compound_item_end(
+    data: bytes,
+    offset: int,
+    param: tuple[DataItemType, tuple[tuple[int, ...], ...]],
+) -> int:
+    item_type, octet_tables = param
     content_length = 0
     k = 0
     while True:
         octet = data[offset]
         offset += 1
-        if k < len(octet_tables):
-            content_length += octet_tables[k][octet]
+        # Octets past the defined ones may only carry the FX bit.
+        length = octet_tables[k][octet] if k < len(octet_tables) else (
+            _UNDEFINED_SUBFIELD if octet & 0xFE else 0
+        )
+        if length == _UNDEFINED_SUBFIELD:
+            first = k * 7 + 1
+            raise ValueError(
+                f"{item_type.value}: l'octet {k + 1} del subcamp primari indica "
+                f"subcamps sense definició (#{first}-#{first + 6}); "
+                "no es pot saber la longitud de l'item"
+            )
+        content_length += length
         k += 1
         if not octet & 1:
             return offset + content_length
 
 
 def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
-    return offset + data[offset]
+    length = data[offset]
+    if length == 0:
+        # LEN includes its own octet, so 0 is invalid: the item length is
+        # unknown and every following item would be read from a wrong offset.
+        raise ValueError(
+            "camp amb longitud indicada (REF/SPF) amb LEN=0; no es pot "
+            "saber la longitud del camp ni descodificar la resta del registre"
+        )
+    return offset + length
+
+
+def fixed_item_end(data: bytes, offset: int, length: int) -> int:
+    return offset + length
+
+
+_SUBFIELD_END_FNS = {
+    DataFieldType.FIXED: fixed_item_end,
+    DataFieldType.EXTENDED: extended_item_end,
+    DataFieldType.REPETITIVE: repetitive_item_end,
+}
+
+
+def compound_subfield_end_fns(
+    subfield_formats: tuple[tuple[DataFieldType, int | None], ...],
+) -> tuple[tuple[Any, int | None], ...]:
+    # One (end_fn, param) pair per subfield; end_fn(data, offset, param) -> end offset.
+    return tuple(
+        (_SUBFIELD_END_FNS[field_type], size)
+        for field_type, size in subfield_formats
+    )
+
+
+def compound_variable_item_end(
+    data: bytes,
+    offset: int,
+    param: tuple[DataItemType, tuple[tuple[Any, int | None], ...]],
+) -> int:
+    # Compound item whose subfields may have variable length: read the primary
+    # subfield (with FX), then walk every present subfield in order.
+    item_type, subfield_end_fns = param
+    present: list[int] = []
+    while True:
+        octet = data[offset]
+        offset += 1
+        present += FSPEC_BITS[octet]
+        if not octet & 1:
+            break
+
+    for index, bit in enumerate(present):
+        if not bit:
+            continue
+        if index >= len(subfield_end_fns):
+            raise ValueError(
+                f"{item_type.value}: el subcamp #{index + 1} no té cap definició; "
+                "no es pot saber la longitud de l'item"
+            )
+        end_fn, end_param = subfield_end_fns[index]
+        offset = end_fn(data, offset, end_param)
+    return offset
 
 ######################
 ######################  CAT021
@@ -1520,9 +1708,6 @@ IA5_6BIT_CHARACTERS = (
     " ???????????????"
     "0123456789??????"
 )
-
-def decode_data_item_cat021(item_type: DataItemType, data: bytes) -> DataItem:
-    return CAT021_ITEM_DECODERS[item_type](data)
 
 def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
     sac = data[0]  # System Area Code (SAC): 1 octet
@@ -1562,8 +1747,9 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
                 ("CL", (octet >> 1) & 0b11),
             )
         elif extent_index == 2:
-            # Error Conditions (bits 8/7 spare)
+            # Error Conditions (CAT021 v2.1: bits 8/7 spare)
             extent_subfields = (
+                ("SPARE", (octet >> 6) & 0b1),
                 ("IPC", (octet >> 5) & 0b1),
                 ("NOGO", (octet >> 4) & 0b1),
                 ("CPR", (octet >> 3) & 0b1),
@@ -1587,19 +1773,11 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big")
 
-    # Extract bits according to the specification
-    v = (value >> 15) & 1  # Bit 16: Code validation (0=valid, 1=not validated)
-    g = (value >> 14) & 1  # Bit 15: Garbled code
-    l = (value >> 13) & 1  # Bit 14: Mode-3/A code extraction (0=derived, 1=not extracted)
-    # Bit 13: Spare (not used)
+    # CAT021 v2.1: bits 16-13 are spare (unlike I048/070, there are no V/G/L
+    # bits). Bits 12-1: Mode-3/A code, 4 octal digits.
+    mode3a_octal = format(value & 0x0FFF, '04o')
 
-    # Bits 12-1: Mode-3/A code (12 bits forming 4 octal digits)
-    mode3a_code = value & 0x0FFF  # Extract bits 12-1 (12 bits total)
-
-    # Convert to octal string representation (4 digits)
-    mode3a_octal = format(mode3a_code, '04o')
-
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v), DataItemSubfield(pos=1, name="G", content=g), DataItemSubfield(pos=2, name="L", content=l), DataItemSubfield(pos=3, name="MODE 3A", content=mode3a_octal)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="MODE 3A", content=mode3a_octal)])
 
 def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     # Time of Message Reception for Position: 3 octets forming an unsigned integer
@@ -1629,94 +1807,10 @@ def decode_data_item_I021_131(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type,[DataItemSubfield(pos=0,name="LATITUDE",content=latitude),DataItemSubfield(pos=4,name="LONGITUDE",content=longitude)])
 
 
-def decode_data_item_I021_130(item_type: DataItemType, data: bytes) -> DataItem:
-    latitude_raw = int.from_bytes(data[0:3], byteorder="big", signed=True)
-    longitude_raw = int.from_bytes(data[3:6], byteorder="big", signed=True)
-    lsb = 180.0 / (2 ** 23)
-    latitude = latitude_raw * lsb
-    longitude = longitude_raw * lsb
-
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(pos=0, name="LATITUDE", content=latitude),
-            DataItemSubfield(pos=3, name="LONGITUDE", content=longitude),
-        ],
-    )
-
-
 def decode_data_item_I021_145(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big", signed=True)
     flight_level = value / 4.0
     return DataItem(item_type, [DataItemSubfield(pos=0, name="FLIGHT LEVEL", content=flight_level)])
-
-
-def decode_data_item_I021_vertical_rate(
-    item_type: DataItemType,
-    data: bytes,
-    field_name: str,
-) -> DataItem:
-    value = int.from_bytes(data, "big")
-    range_exceeded = (value >> 15) & 1
-    rate = value & 0x7FFF
-    if rate & 0x4000:
-        rate -= 0x8000
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name=field_name,
-                content=rate * 6.25 if not range_exceeded else None,
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="RANGE EXCEEDED",
-                content=range_exceeded,
-            ),
-        ],
-    )
-
-
-def decode_data_item_I021_155(item_type: DataItemType, data: bytes) -> DataItem:
-    return decode_data_item_I021_vertical_rate(
-        item_type, data, "BAROMETRIC VERTICAL RATE (ft/min)"
-    )
-
-
-def decode_data_item_I021_157(item_type: DataItemType, data: bytes) -> DataItem:
-    return decode_data_item_I021_vertical_rate(
-        item_type, data, "GEOMETRIC VERTICAL RATE (ft/min)"
-    )
-
-
-def decode_data_item_I021_160(item_type: DataItemType, data: bytes) -> DataItem:
-    ground_speed_raw = int.from_bytes(data[0:2], "big")
-    speed_range_exceeded = (ground_speed_raw >> 15) & 1
-    ground_speed_nms = (ground_speed_raw & 0x7FFF) / 16384.0
-    track_angle_raw = int.from_bytes(data[2:4], "big")
-    return DataItem(
-        item_type,
-        [
-            DataItemSubfield(
-                pos=0,
-                name="GROUND SPEED (kt)",
-                content=ground_speed_nms * 3600
-                if not speed_range_exceeded
-                else None,
-            ),
-            DataItemSubfield(
-                pos=1,
-                name="GROUND SPEED RANGE EXCEEDED",
-                content=speed_range_exceeded,
-            ),
-            DataItemSubfield(
-                pos=2,
-                name="TRUE TRACK ANGLE (deg)",
-                content=track_angle_raw * 360.0 / 65536.0,
-            ),
-        ],
-    )
 
 
 def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
@@ -1731,10 +1825,29 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TARGET IDENTIFICATION", content=target_identification)])
 
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
+    # `data` is exactly the REF (its first octet is its total length, LEN).
+    # Every read advances `offset`, so if the final offset does not exceed LEN
+    # all the reads stayed inside the REF. If it does, the Items Indicator
+    # announces more content than LEN holds: the REF is inconsistent and is
+    # dropped, but the rest of the record is kept.
+    try:
+        subfields, offset = _decode_ref_subfields(data)
+    except IndexError:
+        subfields, offset = [], None
+    if offset is None or offset > len(data):
+        logger.warning(
+            "I021/REF: el contingut indicat no cap en la longitud del camp "
+            "(LEN=%d); es descarta el REF d'aquest registre.",
+            data[0] if data else 0,
+        )
+        return DataItem(item_type, [])
+    return DataItem(item_type, subfields)
+
+
+def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
     subfields = []
 
-    # First octet: total length of the REF
-    length = data[0]
+    # First octet (data[0]) is LEN, checked by the caller.
 
     # Second octet: Items Indicator
     items_indicator = data[1]
@@ -1745,9 +1858,10 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     if items_indicator & 0b10000000:
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
-        bps = (value & 0x0FFF) * 0.1
+        # BPS es codifica respecte a 800 hPa (LSB = 0.1 hPa).
+        bps = 800 + (value & 0x0FFF) * 0.1
 
-        subfields.append(DataItemSubfield(pos=offset,name="BPS",content=bps))
+        subfields.append(DataItemSubfield(pos=0,name="BPS",content=bps))
 
         offset += 2
 
@@ -1759,7 +1873,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         stat = (value >> 10) & 0b1
         selected_heading = (value & 0x03FF) * 0.703125
 
-        subfields.append(DataItemSubfield(pos=offset,name="SELH", content={"HRD": hrd,"STAT": stat,"SELECTED HEADING": selected_heading}))
+        subfields.append(DataItemSubfield(pos=1,name="SELH", content={"HRD": hrd,"STAT": stat,"SELECTED HEADING": selected_heading}))
 
         offset += 2
 
@@ -1774,7 +1888,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         mfm_ep = (value >> 3) & 0b1
         mfm_val = (value >> 2) & 0b1
 
-        subfields.append(DataItemSubfield(pos=offset,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
+        subfields.append(DataItemSubfield(pos=2,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
 
         offset += 1
 
@@ -1782,18 +1896,32 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     if items_indicator & 0b00010000:
         value = data[offset]
 
+        # Bits 8/6, coded as in DO-260B: bit 8 = direction (0 left, 1 right),
+        # bits 7/6 = magnitude in steps of 2 m. Left with magnitude 0 (000)
+        # means no data; right with magnitude 0 (100) means 0 m.
         lateral_direction = (value >> 7) & 0b1
-        lateral_magnitude = (value >> 6) & 0b11  # FIXED: Changed from >> 5 to >> 6
+        lateral_magnitude = (value >> 5) & 0b11
+        if lateral_direction == 0 and lateral_magnitude == 0:
+            lateral, lateral_status = None, "NO DATA"
+        else:
+            lateral, lateral_status = lateral_magnitude * 2, "VALID"
 
-        longitudinal = value & 0b00011111
+        # Bits 5/1, coded as in DO-260B: 0 = no data, 1 = offset already
+        # applied by the sensor, N >= 2 = (N - 1) * 2 m (2 m to 60 m).
+        longitudinal_raw = value & 0b00011111
+        if longitudinal_raw == 0:
+            longitudinal, longitudinal_status = None, "NO DATA"
+        elif longitudinal_raw == 1:
+            longitudinal, longitudinal_status = None, "APPLIED BY SENSOR"
+        else:
+            longitudinal, longitudinal_status = (longitudinal_raw - 1) * 2, "VALID"
 
-        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral_magnitude * 2,"LONGITUDINAL": longitudinal * 2}))
+        subfields.append(DataItemSubfield(pos=3,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral,"LATERAL STATUS": lateral_status,"LONGITUDINAL": longitudinal,"LONGITUDINAL STATUS": longitudinal_status}))
 
         offset += 1
 
     # Bit 4 - SGV: Surface Ground Vector
     if items_indicator & 0b00001000:
-        sgv_pos = offset
 
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
@@ -1820,19 +1948,26 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             offset += 1
 
-        subfields.append(DataItemSubfield(pos=sgv_pos, name="SGV",content=sgv_content))
+            # No further extensions are defined, but if FX=1 they are still
+            # part of SGV: consume them so the next REF items stay aligned.
+            while extension_fx:
+                extension = data[offset]
+                offset += 1
+                sgv_content["UNDEFINED EXTENSIONS"] = sgv_content.get("UNDEFINED EXTENSIONS", 0) + 1
+                extension_fx = extension & 0b1
+
+        subfields.append(DataItemSubfield(pos=4, name="SGV",content=sgv_content))
 
     # Bit 3 - STA: Aircraft Status
     if items_indicator & 0b00000100:
-        sta_pos = offset
 
         value = data[offset]
 
         es = (value >> 7) & 0b1
         uat = (value >> 6) & 0b1
         rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 4) & 0b11  # FIXED: Changed from >> 3 to >> 4
-        rrl_ep = (value >> 3) & 0b1   # FIXED: Changed from >> 2 to >> 3
+        rce_val = (value >> 3) & 0b11  # bits 5/4
+        rrl_ep = (value >> 2) & 0b1    # bit 3
         rrl_val = (value >> 1) & 0b1
         fx = value & 0b1
 
@@ -1930,7 +2065,15 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
                             offset += 1
 
-        subfields.append(DataItemSubfield(pos=sta_pos, name="STA",content=sta_content))
+                            # No further extensions are defined, but if FX=1 they are
+                            # still part of STA: consume them so TNH/MES stay aligned.
+                            while extension_5_fx:
+                                extension = data[offset]
+                                offset += 1
+                                sta_content["UNDEFINED EXTENSIONS"] = sta_content.get("UNDEFINED EXTENSIONS", 0) + 1
+                                extension_5_fx = extension & 0b1
+
+        subfields.append(DataItemSubfield(pos=5, name="STA",content=sta_content))
 
     # Bit 2 - TNH: True North Heading
     if items_indicator & 0b00000010:
@@ -1938,13 +2081,12 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
         true_north_heading = value * (360.0 / (2 ** 16))
 
-        subfields.append(DataItemSubfield(pos=offset,name="TNH",content=true_north_heading))
+        subfields.append(DataItemSubfield(pos=6,name="TNH",content=true_north_heading))
 
         offset += 2
 
     # Bit 1 - MES: Military Extended Squitter
     if items_indicator & 0b00000001:
-        mes_pos = offset
 
         # Primary Subfield
         primary = data[offset]
@@ -1960,6 +2102,17 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
         mes_content = {"SUM": sum_present, "PNO": pno_present, "EM1": em1_present, "XP": xp_present, "FOM": fom_present, "M2": m2_present, "FX": fx }
 
         offset += 1
+
+        # The primary subfield may continue (FX=1). No subfields are defined
+        # beyond #6, so the extension octets are only consumed; their data
+        # would follow subfields #1-#6 and, MES being the last REF item, is
+        # simply left unread.
+        while fx:
+            extension = data[offset]
+            offset += 1
+            if extension & 0xFE:
+                mes_content["UNDEFINED SUBFIELDS"] = 1
+            fx = extension & 0b1
 
         # Subfield #1 - Mode 5 Summary
         if sum_present == 1:
@@ -2054,15 +2207,12 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
             offset += 2
 
-        subfields.append(DataItemSubfield(pos=mes_pos, name="MES", content=mes_content))
+        subfields.append(DataItemSubfield(pos=7, name="MES", content=mes_content))
 
-    return DataItem(item_type, subfields)
+    return subfields, offset
 
 ######################  CAT048
 ######################  CAT048
-def decode_data_item_cat048(item_type: DataItemType, data: bytes) -> DataItem:
-    return CAT048_ITEM_DECODERS[item_type](data)
-
 def decode_data_item_I048_010(item_type: DataItemType, data: bytes) -> DataItem:
     """
         Identification of the radar station from which the data is received.
@@ -2076,7 +2226,7 @@ def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:3], "big")
     # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
     absolute_time_stamping = value / 128
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="ABSOLUTE TIMESTAMPING", content=[absolute_time_stamping])])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="ABSOLUTE TIMESTAMPING", content=absolute_time_stamping)])
 
 def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -2195,43 +2345,45 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
         octet = data[idx]
         idx += 1
 
+    # pos = subfield number, so each subfield always gets the same CSV column.
     subfields = []
 
     # Subfield #1: SSR plot runlength, LSB = 360/2^13 dg
     if (primary >> 7) & 0b1:
-        subfields.append(("SRL", data[idx] * 360 / 2**13))
+        subfields.append((1, "SRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
     # Subfield #2: Number of received replies for (M)SSR, LSB = 1
     if (primary >> 6) & 0b1:
-        subfields.append(("SRR", data[idx]))
+        subfields.append((2, "SRR", data[idx]))
         idx += 1
     # Subfield #3: Amplitude of (M)SSR reply, LSB = 1 dBm (two's complement)
     if (primary >> 5) & 0b1:
-        subfields.append(("SAM", twos_complement(data[idx], 8)))
+        subfields.append((3, "SAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
     # Subfield #4: Primary plot runlength, LSB = 360/2^13 dg
     if (primary >> 4) & 0b1:
-        subfields.append(("PRL", data[idx] * 360 / 2**13))
+        subfields.append((4, "PRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
     # Subfield #5: Amplitude of primary plot, LSB = 1 dBm (two's complement)
     if (primary >> 3) & 0b1:
-        subfields.append(("PAM", twos_complement(data[idx], 8)))
+        subfields.append((5, "PAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
     # Subfield #6: Difference in range between PSR and SSR plot, LSB = 1/256 NM (two's complement)
     if (primary >> 2) & 0b1:
-        subfields.append(("RPD", twos_complement(data[idx], 8) / 256))
+        subfields.append((6, "RPD (NM)", twos_complement(data[idx], 8) / 256))
         idx += 1
     # Subfield #7: Difference in azimuth between PSR and SSR plot, LSB = 360/2^14 dg (two's complement)
     if (primary >> 1) & 0b1:
-        subfields.append(("APD", twos_complement(data[idx], 8) * 360 / 2**14))
+        subfields.append((7, "APD (deg)", twos_complement(data[idx], 8) * 360 / 2**14))
         idx += 1
 
-    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, (name, value) in enumerate(subfields)])
+    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, name, value in subfields])
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
+    # 24-bit ICAO address, shown in hexadecimal like I021/080.
     aircraft_address = int.from_bytes(data[0:3],byteorder="big")
 
-    return DataItem(item_type,[DataItemSubfield(pos=0, name="AIRCRAFT ADDRESS", content=aircraft_address)])
+    return DataItem(item_type,[DataItemSubfield(pos=0, name="AIRCRAFT ADDRESS", content=f"{aircraft_address:06X}")])
 
 
 def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
@@ -2244,11 +2396,13 @@ def decode_data_item_I048_240(item_type: DataItemType, data: bytes) -> DataItem:
 def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     subfields = []
 
-    mcp_fcu_alt_raw = (bds_data >> 43) & 0x1FFF  # Bits 1-13
-    mcp_fcu_alt_status = (bds_data >> 42) & 0x1  # Bit 14
-    fms_alt_raw = (bds_data >> 30) & 0x1FFF  # Bits 15-26
-    fms_alt_status = (bds_data >> 29) & 0x1  # Bit 27
-    baro_pressure_raw = (bds_data >> 16) & 0x0FFF  # Bits 28-39
+    # Bits numerats 1..56 des del MSB: el bit n està a la posició 56 - n.
+    mcp_fcu_alt_status = (bds_data >> 55) & 0x1  # Bit 1
+    mcp_fcu_alt_raw = (bds_data >> 43) & 0x0FFF  # Bits 2-13
+    fms_alt_status = (bds_data >> 42) & 0x1  # Bit 14
+    fms_alt_raw = (bds_data >> 30) & 0x0FFF  # Bits 15-26
+    baro_pressure_status = (bds_data >> 29) & 0x1  # Bit 27
+    baro_pressure_raw = (bds_data >> 17) & 0x0FFF  # Bits 28-39
 
     mode_status = (bds_data >> 8) & 0x1  # Bit 48
     vnav_mode = (bds_data >> 7) & 0x1  # Bit 49
@@ -2258,126 +2412,133 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     target_alt_source_status = (bds_data >> 2) & 0x1  # Bit 54
     target_alt_source = bds_data & 0x3  # Bits 55-56
 
-    mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
-    fms_alt_ft = fms_alt_raw * 16
-    baro_pressure_mb = 800 + (baro_pressure_raw * 0.1)
+    # Sense el bit d'estat, el valor no és vàlid (None), com a BDS 5,0 i 6,0.
+    mcp_fcu_alt_ft = _bds_value(mcp_fcu_alt_status, mcp_fcu_alt_raw * 16)
+    fms_alt_ft = _bds_value(fms_alt_status, fms_alt_raw * 16)
+    baro_pressure_mb = _bds_value(
+        baro_pressure_status, 800 + baro_pressure_raw * 0.1
+    )
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="MCP/FCU SELECTED ALTITUDE (ft)", content=mcp_fcu_alt_ft),
-        DataItemSubfield(pos=len(subfields), name="MCP/FCU ALT STATUS", content=mcp_fcu_alt_status),
-        DataItemSubfield(pos=len(subfields), name="FMS SELECTED ALTITUDE (ft)", content=fms_alt_ft),
-        DataItemSubfield(pos=len(subfields), name="FMS ALT STATUS", content=fms_alt_status),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC PRESSURE (mb)", content=baro_pressure_mb),
-        DataItemSubfield(pos=len(subfields), name="MODE INFO STATUS", content=mode_status),
-        DataItemSubfield(pos=len(subfields), name="VNAV MODE", content=vnav_mode),
-        DataItemSubfield(pos=len(subfields), name="ALT HOLD MODE", content=alt_hold_mode),
-        DataItemSubfield(pos=len(subfields), name="APPROACH MODE", content=approach_mode),
-        DataItemSubfield(pos=len(subfields), name="TARGET ALT SOURCE STATUS", content=target_alt_source_status),
-        DataItemSubfield(pos=len(subfields), name="TARGET ALT SOURCE", content=target_alt_source_map[target_alt_source]),
-    ])
-    return subfields
+    # Each status goes right before the value it qualifies (contiguous CSV columns).
+    return _bds_subfields((
+        ("MCP/FCU ALT STATUS", mcp_fcu_alt_status),
+        ("MCP/FCU SELECTED ALTITUDE (ft)", mcp_fcu_alt_ft),
+        ("FMS ALT STATUS", fms_alt_status),
+        ("FMS SELECTED ALTITUDE (ft)", fms_alt_ft),
+        ("BAROMETRIC PRESSURE STATUS", baro_pressure_status),
+        ("BAROMETRIC PRESSURE (mb)", baro_pressure_mb),
+        ("MODE INFO STATUS", mode_status),
+        ("VNAV MODE", vnav_mode),
+        ("ALT HOLD MODE", alt_hold_mode),
+        ("APPROACH MODE", approach_mode),
+        ("TARGET ALT SOURCE STATUS", target_alt_source_status),
+        ("TARGET ALT SOURCE", target_alt_source_map[target_alt_source]),
+    ))
+
+
+def _bds_subfields(values: tuple[tuple[str, Any], ...]) -> list[DataItemSubfield]:
+    # pos = index inside the register; I048/250 adds a per-register offset so
+    # every BDS field always gets the same CSV column, in this order.
+    return [
+        DataItemSubfield(pos=index, name=name, content=value)
+        for index, (name, value) in enumerate(values)
+    ]
+
+def _bds_field(bds_data: int, first_bit: int, last_bit: int) -> int:
+    # Bits of the 56-bit MB field, numbered 1..56 from the MSB (ICAO Doc 9871).
+    return (bds_data >> (56 - last_bit)) & ((1 << (last_bit - first_bit + 1)) - 1)
+
+
+def _bds_signed_field(bds_data: int, sign_bit: int, last_bit: int) -> int:
+    # Sign bit followed by the magnitude, coded together in two's complement
+    # (Doc 9871 §A.2.2.2).
+    return twos_complement(
+        _bds_field(bds_data, sign_bit, last_bit), last_bit - sign_bit + 1
+    )
+
+
+def _bds_value(status: int, value: float) -> float | None:
+    # STATUS = 0 means the parameter is not available.
+    return value if status else None
+
 
 def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
-    subfields = []
+    # BDS 5,0 - Track and turn report (Doc 9871 Table A-2-80).
+    roll_angle_status = _bds_field(bds_data, 1, 1)
+    roll_angle_raw = _bds_signed_field(bds_data, 2, 11)
 
-    roll_angle_sign = (bds_data >> 55) & 0x1  # Bit 1
-    roll_angle_raw = (bds_data >> 48) & 0x7F  # Bits 2-8
-    roll_angle_status = (bds_data >> 47) & 0x1  # Bit 9
+    track_angle_status = _bds_field(bds_data, 12, 12)
+    track_angle_raw = _bds_signed_field(bds_data, 13, 23)
 
-    track_angle_sign = (bds_data >> 46) & 0x1  # Bit 10
-    track_angle_raw = (bds_data >> 39) & 0x7F  # Bits 11-17
-    track_angle_status = (bds_data >> 38) & 0x1  # Bit 18
+    ground_speed_status = _bds_field(bds_data, 24, 24)
+    ground_speed_raw = _bds_field(bds_data, 25, 34)
 
-    ground_speed_raw = (bds_data >> 25) & 0x1FFF  # Bits 19-31
-    ground_speed_status = (bds_data >> 24) & 0x1  # Bit 32
+    track_rate_status = _bds_field(bds_data, 35, 35)
+    track_rate_raw = _bds_signed_field(bds_data, 36, 45)
 
-    track_rate_sign = (bds_data >> 23) & 0x1  # Bit 33
-    track_rate_raw = (bds_data >> 16) & 0x7F  # Bits 34-40
-    track_rate_status = (bds_data >> 15) & 0x1  # Bit 41
+    true_airspeed_status = _bds_field(bds_data, 46, 46)
+    true_airspeed_raw = _bds_field(bds_data, 47, 56)
 
-    true_airspeed_raw = (bds_data >> 2) & 0x1FFF  # Bits 42-54
-    true_airspeed_status = (bds_data >> 1) & 0x1  # Bit 55
+    roll_angle_deg = _bds_value(roll_angle_status, roll_angle_raw * (45 / 256))
+    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    track_angle_deg = _bds_value(track_angle_status, track_angle_raw * (90 / 512))
+    ground_speed_kt = _bds_value(ground_speed_status, ground_speed_raw * 2)
+    track_rate_degs = _bds_value(track_rate_status, track_rate_raw * (8 / 256))
+    true_airspeed_kt = _bds_value(true_airspeed_status, true_airspeed_raw * 2)
 
-    roll_angle_deg = roll_angle_raw * (45 / 256)
-    if roll_angle_sign:
-        roll_angle_deg = -roll_angle_deg
-
-    track_angle_deg = track_angle_raw * (90 / 512)
-    if track_angle_sign:
-        track_angle_deg = -track_angle_deg
-
-    ground_speed_kt = ground_speed_raw * 2
-
-    track_rate_degs = track_rate_raw * (8 / 256)
-    if track_rate_sign:
-        track_rate_degs = -track_rate_degs
-
-    true_airspeed_kt = true_airspeed_raw * 2
-
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="ROLL ANGLE (deg)", content=roll_angle_deg),
-        DataItemSubfield(pos=len(subfields), name="ROLL ANGLE STATUS", content=roll_angle_status),
-        DataItemSubfield(pos=len(subfields), name="TRUE TRACK ANGLE (deg)", content=track_angle_deg),
-        DataItemSubfield(pos=len(subfields), name="TRACK ANGLE STATUS", content=track_angle_status),
-        DataItemSubfield(pos=len(subfields), name="GROUND SPEED (kt)", content=ground_speed_kt),
-        DataItemSubfield(pos=len(subfields), name="GROUND SPEED STATUS", content=ground_speed_status),
-        DataItemSubfield(pos=len(subfields), name="TRACK ANGLE RATE (deg/s)", content=track_rate_degs),
-        DataItemSubfield(pos=len(subfields), name="TRACK RATE STATUS", content=track_rate_status),
-        DataItemSubfield(pos=len(subfields), name="TRUE AIRSPEED (kt)", content=true_airspeed_kt),
-        DataItemSubfield(pos=len(subfields), name="TRUE AIRSPEED STATUS", content=true_airspeed_status),
-    ])
-    return subfields
+    return _bds_subfields((
+        ("ROLL ANGLE STATUS", roll_angle_status),
+        ("ROLL ANGLE (deg)", roll_angle_deg),
+        ("TRACK ANGLE STATUS", track_angle_status),
+        ("TRUE TRACK ANGLE (deg)", track_angle_deg),
+        ("GROUND SPEED STATUS", ground_speed_status),
+        ("GROUND SPEED (kt)", ground_speed_kt),
+        ("TRACK RATE STATUS", track_rate_status),
+        ("TRACK ANGLE RATE (deg/s)", track_rate_degs),
+        ("TRUE AIRSPEED STATUS", true_airspeed_status),
+        ("TRUE AIRSPEED (kt)", true_airspeed_kt),
+    ))
 
 def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
-    subfields = []
+    # BDS 6,0 - Heading and speed report (Doc 9871 Table A-2-96).
+    heading_status = _bds_field(bds_data, 1, 1)
+    heading_raw = _bds_signed_field(bds_data, 2, 12)
 
-    heading_sign = (bds_data >> 55) & 0x1  # Bit 1
-    heading_raw = (bds_data >> 44) & 0x7FF  # Bits 2-12
-    heading_status = (bds_data >> 43) & 0x1  # Bit 13
+    ias_status = _bds_field(bds_data, 13, 13)
+    ias_raw = _bds_field(bds_data, 14, 23)
 
-    ias_raw = (bds_data >> 33) & 0x3FF  # Bits 14-23
-    ias_status = (bds_data >> 32) & 0x1  # Bit 24
+    mach_status = _bds_field(bds_data, 24, 24)
+    mach_raw = _bds_field(bds_data, 25, 34)
 
-    mach_raw = (bds_data >> 22) & 0x3FF  # Bits 25-34
-    mach_status = (bds_data >> 21) & 0x1  # Bit 35
+    baro_alt_rate_status = _bds_field(bds_data, 35, 35)
+    baro_alt_rate_raw = _bds_signed_field(bds_data, 36, 45)
 
-    baro_alt_rate_sign = (bds_data >> 20) & 0x1  # Bit 36
-    baro_alt_rate_raw = (bds_data >> 10) & 0x3FF  # Bits 37-46
-    baro_alt_rate_status = (bds_data >> 9) & 0x1  # Bit 47
+    inertial_vert_vel_status = _bds_field(bds_data, 46, 46)
+    inertial_vert_vel_raw = _bds_signed_field(bds_data, 47, 56)
 
-    inertial_vert_vel_sign = (bds_data >> 8) & 0x1  # Bit 48
-    inertial_vert_vel_raw = bds_data & 0xFF  # Bits 49-56
+    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    heading_deg = _bds_value(heading_status, heading_raw * (90 / 512))
+    ias_kt = _bds_value(ias_status, ias_raw)
+    mach_val = _bds_value(mach_status, mach_raw * (2.048 / 512))
+    baro_alt_rate_ftmin = _bds_value(baro_alt_rate_status, baro_alt_rate_raw * 32)
+    inertial_vert_vel_ftmin = _bds_value(
+        inertial_vert_vel_status, inertial_vert_vel_raw * 32
+    )
 
-    heading_deg = heading_raw * (90 / 512)
-    if heading_sign:
-        heading_deg = -heading_deg
-
-    ias_kt = ias_raw
-
-    mach_val = mach_raw * (2.048 / 512)
-
-    baro_alt_rate_ftmin = baro_alt_rate_raw * 32
-    if baro_alt_rate_sign:
-        baro_alt_rate_ftmin = -baro_alt_rate_ftmin
-
-    inertial_vert_vel_ftmin = inertial_vert_vel_raw * 32
-    if inertial_vert_vel_sign:
-        inertial_vert_vel_ftmin = -inertial_vert_vel_ftmin
-
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="MAGNETIC HEADING (deg)", content=heading_deg),
-        DataItemSubfield(pos=len(subfields), name="HEADING STATUS", content=heading_status),
-        DataItemSubfield(pos=len(subfields), name="INDICATED AIRSPEED (kt)", content=ias_kt),
-        DataItemSubfield(pos=len(subfields), name="IAS STATUS", content=ias_status),
-        DataItemSubfield(pos=len(subfields), name="MACH", content=mach_val),
-        DataItemSubfield(pos=len(subfields), name="MACH STATUS", content=mach_status),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC ALTITUDE RATE (ft/min)", content=baro_alt_rate_ftmin),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC ALTITUDE RATE STATUS", content=baro_alt_rate_status),
-        DataItemSubfield(pos=len(subfields), name="INERTIAL VERTICAL VELOCITY (ft/min)", content=inertial_vert_vel_ftmin),
-    ])
-    return subfields
+    return _bds_subfields((
+        ("HEADING STATUS", heading_status),
+        ("MAGNETIC HEADING (deg)", heading_deg),
+        ("IAS STATUS", ias_status),
+        ("INDICATED AIRSPEED (kt)", ias_kt),
+        ("MACH STATUS", mach_status),
+        ("MACH", mach_val),
+        ("BAROMETRIC ALTITUDE RATE STATUS", baro_alt_rate_status),
+        ("BAROMETRIC ALTITUDE RATE (ft/min)", baro_alt_rate_ftmin),
+        ("INERTIAL VERTICAL VELOCITY STATUS", inertial_vert_vel_status),
+        ("INERTIAL VERTICAL VELOCITY (ft/min)", inertial_vert_vel_ftmin),
+    ))
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     if not data:
@@ -2405,8 +2566,9 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
             else:  # bds1 == 6
                 bds_subfields = decode_bds_60(bds_data)
 
+            # Fixed column per field: BDS 4,0 -> 400+, 5,0 -> 500+, 6,0 -> 600+.
             for subfield in bds_subfields:
-                subfield.pos = len(subfields)
+                subfield.pos += bds1 * 100
                 subfields.append(subfield)
 
         offset += 8
@@ -2424,13 +2586,13 @@ def decode_data_item_I048_200(item_type: DataItemType, data: bytes) -> DataItem:
     groundspeed_raw = int.from_bytes(data[0:2], byteorder="big")
     heading_raw = int.from_bytes(data[2:4], byteorder="big")
 
-    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt
-    groundspeed_nms = groundspeed_raw / 16384.0
+    # Calculated Groundspeed: LSB = 2^-14 NM/s ≈ 0.22 kt; shown in kt
+    groundspeed_kt = groundspeed_raw / 16384.0 * 3600
 
     # Calculated Heading: LSB = 360°/2^16 ≈ 0.0055°
     heading_deg = heading_raw * 360.0 / 65536.0
 
-    return DataItem(item_type, [DataItemSubfield(pos=0, name="CALCULATED GROUNDSPEED", content=groundspeed_nms),DataItemSubfield(pos=1, name="CALCULATED HEADING", content=heading_deg)])
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="CALCULATED GROUNDSPEED (kt)", content=groundspeed_kt),DataItemSubfield(pos=1, name="CALCULATED HEADING (deg)", content=heading_deg)])
 
 def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -2490,7 +2652,8 @@ def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     b1a = (value >> 4) & 0b1
     b1b = value & 0b1111
 
-    return DataItem(item_type,[DataItemSubfield(pos=0, name="COM", content=com), DataItemSubfield(pos=0, name="STAT", content=stat ), DataItemSubfield(pos=0, name="SI", content=si),DataItemSubfield(pos=1,name="MSSC",content=mssc), DataItemSubfield( pos=1, name="ARC", content=arc), DataItemSubfield(pos=1, name="AIC", content=aic ), DataItemSubfield(pos=1, name="B1A", content=b1a), DataItemSubfield(pos=1,name="B1B",content=b1b)])
+    values = (("COM", com), ("STAT", stat), ("SI", si), ("MSSC", mssc), ("ARC", arc), ("AIC", aic), ("B1A", b1a), ("B1B", b1b))
+    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, (name, value) in enumerate(values)])
 
 def get_item_values(record: DataRecord, item_type: str) -> dict[str, Any] | None:
     for field in record.fields:
@@ -2607,7 +2770,6 @@ def _cat048_position(
 CAT021_REGION_IDENTITY_ITEMS = frozenset(
     {
         DataItemType.I021_080,
-        DataItemType.I021_130,
         DataItemType.I021_131,
         DataItemType.I021_170,
     }
@@ -2648,8 +2810,6 @@ def _region_aircraft_id(
         if address_item is not None
         else None
     )
-    if isinstance(address, int):
-        return f"icao:{address:06X}"
     if isinstance(address, str) and address:
         return f"icao:{address.upper()}"
 
@@ -2749,6 +2909,84 @@ def is_standard_qnh(qnh_hpa: float | None) -> bool:
         and STANDARD_QNH_MIN_HPA <= qnh_hpa <= STANDARD_QNH_MAX_HPA
     )
 
+
+TRANSITION_ALTITUDE_FT = 6000
+
+# Where the corrected altitude is added: next to the flight level it corrects.
+CORRECTED_ALTITUDE_SUBFIELDS = {
+    CategoryMessage.CAT021: (DataItemType.I021_145, 1, "CORRECTED ALTITUDE (ft)"),
+    CategoryMessage.CAT048: (DataItemType.I048_090, 3, "MODE C CORRECTED (ft)"),
+}
+
+
+def _record_qnh_hpa(category: CategoryMessage, items: dict[DataItemType, DataItem]) -> float | None:
+    if category is CategoryMessage.CAT021:
+        item, name = items.get(DataItemType.I021_REF), "BPS"
+    else:
+        item, name = items.get(DataItemType.I048_250), "BAROMETRIC PRESSURE (mb)"
+    if item is None:
+        return None
+    value = next((s.content for s in item.content if s.name == name), None)
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
+    # QNH correction of the Mode C / flight level (project statement):
+    #   real altitude = Mode C + (QNH - 1013.25) * 30 ft, only below the
+    #   transition altitude (6000 ft); 1013-1013.5 hPa counts as standard.
+    # The BP is not in every record (CAT048: only with BDS 4,0), so the last BP
+    # of each aircraft is reused. If the aircraft switches to standard before
+    # 6000 ft, the previous (local) BP keeps being used until 6000 ft.
+    # Messages must be in file order. None (N/D) when no BP is known yet.
+    last_qnh: dict[tuple[CategoryMessage, str], float] = {}
+    last_local_qnh: dict[tuple[CategoryMessage, str], float] = {}
+    for message in messages:
+        target = CORRECTED_ALTITUDE_SUBFIELDS.get(message.category)
+        if target is None:
+            continue
+        altitude_type, pos, name = target
+        for record in message.records:
+            items = {field.item.item_type: field.item for field in record.fields}
+            altitude_item = items.get(altitude_type)
+            if altitude_item is None:
+                continue
+            values = {s.name: s.content for s in altitude_item.content}
+            flight_level = values.get("FLIGHT LEVEL")
+            corrected = None
+            valid = isinstance(flight_level, (int, float)) and (
+                message.category is not CategoryMessage.CAT048
+                or (values.get("V") == 0 and values.get("G") == 0)
+            )
+            if valid:
+                aircraft_id = _region_aircraft_id(message.category, items)
+                key = (message.category, aircraft_id) if aircraft_id else None
+                qnh = _record_qnh_hpa(message.category, items)
+                if key is not None:
+                    if qnh is not None:
+                        last_qnh[key] = qnh
+                    else:
+                        qnh = last_qnh.get(key)
+
+                altitude_ft = flight_level * 100
+                if altitude_ft >= TRANSITION_ALTITUDE_FT:
+                    if key is not None:
+                        last_local_qnh.pop(key, None)
+                    corrected = altitude_ft
+                elif qnh is not None and not is_standard_qnh(qnh):
+                    if key is not None:
+                        last_local_qnh[key] = qnh
+                    corrected = altitude_ft + (qnh - STANDARD_QNH_HPA) * 30
+                elif qnh is not None:
+                    local_qnh = last_local_qnh.get(key) if key is not None else None
+                    corrected = (
+                        altitude_ft + (local_qnh - STANDARD_QNH_HPA) * 30
+                        if local_qnh is not None
+                        else altitude_ft
+                    )
+            if corrected is not None:
+                corrected = round(corrected, 2)
+            altitude_item.content.append(DataItemSubfield(pos=pos, name=name, content=corrected))
+
 ######################  Item decoder lookup
 
 # The CAT021 decoders also receive their item type, bound here with partial so
@@ -2759,12 +2997,8 @@ CAT021_ITEM_DECODERS = {
     DataItemType.I021_070: partial(decode_data_item_I021_070, DataItemType.I021_070),
     DataItemType.I021_073: partial(decode_data_item_I021_073, DataItemType.I021_073),
     DataItemType.I021_080: partial(decode_data_item_I021_080, DataItemType.I021_080),
-    DataItemType.I021_130: partial(decode_data_item_I021_130, DataItemType.I021_130),
     DataItemType.I021_131: partial(decode_data_item_I021_131, DataItemType.I021_131),
     DataItemType.I021_145: partial(decode_data_item_I021_145, DataItemType.I021_145),
-    DataItemType.I021_155: partial(decode_data_item_I021_155, DataItemType.I021_155),
-    DataItemType.I021_157: partial(decode_data_item_I021_157, DataItemType.I021_157),
-    DataItemType.I021_160: partial(decode_data_item_I021_160, DataItemType.I021_160),
     DataItemType.I021_170: partial(decode_data_item_I021_170, DataItemType.I021_170),
     DataItemType.I021_REF: partial(decode_data_item_I021_REF, DataItemType.I021_REF),
 }
