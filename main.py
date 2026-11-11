@@ -466,6 +466,7 @@ def run_pipeline(
         asterix_messages = decode_asterix_messages_in_region(data)
     else:
         asterix_messages = filter_messages_on_ground(decode_asterix_messages(data))
+    add_corrected_altitudes(asterix_messages)
     logger.info(
         "Fi de descodificació: %d missatges resultants",
         len(asterix_messages),
@@ -488,6 +489,140 @@ def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMes
                     else:
                         column = (message.category, field.item.item_type, name)
                         yield column, subfield.pos, content
+
+
+# Text shown in the CSV / messages table for coded subfield values, taken
+# literally from CAT048 v1.31. Only the display changes: the decoded content
+# stays numeric because the filters compare those numbers (TYP, RAB, V, G...).
+_NO_YES = {0: "No", 1: "Yes"}
+_EP_VAL = {
+    0: "{0} not populated",
+    1: "{0} not populated",
+    2: "{0} populated, not available",
+    3: "{0} populated, available",
+}
+CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
+    # I048/020 Target Report Descriptor
+    (DataItemType.I048_020, "TYP"): {
+        0: "No detection",
+        1: "Single PSR detection",
+        2: "Single SSR detection",
+        3: "SSR + PSR detection",
+        4: "Single ModeS All-Call",
+        5: "Single ModeS Roll-Call",
+        6: "ModeS All-Call + PSR",
+        7: "ModeS Roll-Call + PSR",
+    },
+    (DataItemType.I048_020, "SIM"): {0: "Actual target report", 1: "Simulated target report"},
+    (DataItemType.I048_020, "RDP"): {0: "Report from RDP Chain 1", 1: "Report from RDP Chain 2"},
+    (DataItemType.I048_020, "SPI"): {0: "Absence of SPI", 1: "Special Position Identification"},
+    (DataItemType.I048_020, "RAB"): {
+        0: "Report from aircraft transponder",
+        1: "Report from field monitor (fixed transponder)",
+    },
+    (DataItemType.I048_020, "TST"): {0: "Real target report", 1: "Test target report"},
+    (DataItemType.I048_020, "ERR"): {0: "No Extended Range", 1: "Extended Range present"},
+    (DataItemType.I048_020, "XPP"): {0: "No X-Pulse present", 1: "X-Pulse present"},
+    (DataItemType.I048_020, "ME"): {0: "No military emergency", 1: "Military emergency"},
+    (DataItemType.I048_020, "MI"): {0: "No military identification", 1: "Military identification"},
+    (DataItemType.I048_020, "FOE/FRI"): {
+        0: "No Mode 4 interrogation",
+        1: "Friendly target",
+        2: "Unknown target",
+        3: "No reply",
+    },
+    (DataItemType.I048_020, "ADSB"): {k: v.format("ADSB") for k, v in _EP_VAL.items()},
+    (DataItemType.I048_020, "SCN"): {k: v.format("SCN") for k, v in _EP_VAL.items()},
+    (DataItemType.I048_020, "PAI"): {k: v.format("PAI") for k, v in _EP_VAL.items()},
+    # I048/070 Mode-3/A Code in Octal Representation
+    (DataItemType.I048_070, "V"): {0: "Code validated", 1: "Code not validated"},
+    (DataItemType.I048_070, "G"): {0: "Default", 1: "Garbled code"},
+    (DataItemType.I048_070, "L"): {
+        0: "Mode-3/A code derived from the reply of the transponder",
+        1: "Mode-3/A code not extracted during the last scan",
+    },
+    # I048/170 Track Status
+    (DataItemType.I048_170, "CNF"): {0: "Confirmed Track", 1: "Tentative Track"},
+    (DataItemType.I048_170, "RAD"): {
+        0: "Combined Track",
+        1: "PSR Track",
+        2: "SSR/Mode S Track",
+        3: "Invalid",
+    },
+    (DataItemType.I048_170, "DOU"): {
+        0: "Normal confidence",
+        1: "Low confidence in plot to track association",
+    },
+    (DataItemType.I048_170, "MAH"): {
+        0: "No horizontal man. sensed",
+        1: "Horizontal man. sensed",
+    },
+    (DataItemType.I048_170, "CDM"): {
+        0: "Maintaining",
+        1: "Climbing",
+        2: "Descending",
+        3: "Unknown",
+    },
+    (DataItemType.I048_170, "TRE"): {
+        0: "Track still alive",
+        1: "End of track lifetime (last report for this track)",
+    },
+    (DataItemType.I048_170, "GHO"): {0: "True target track", 1: "Ghost target track"},
+    (DataItemType.I048_170, "SUP"): _NO_YES,
+    (DataItemType.I048_170, "TCC"): {
+        0: "Tracking performed in 'Radar Plane' (no slant range correction nor stereographical projection)",
+        1: "Slant range correction and projection to a 2D reference plane tangential to the earth model at the radar site",
+    },
+    # I048/230 Communications/ACAS Capability and Flight Status
+    (DataItemType.I048_230, "COM"): {
+        0: "No communications capability (surveillance only)",
+        1: "Comm. A and Comm. B capability",
+        2: "Comm. A, Comm. B and Uplink ELM",
+        3: "Comm. A, Comm. B, Uplink ELM and Downlink ELM",
+        4: "Level 5 Transponder capability",
+        5: "Not assigned",
+        6: "Not assigned",
+        7: "Not assigned",
+    },
+    (DataItemType.I048_230, "STAT"): {
+        0: "No alert, no SPI, aircraft airborne",
+        1: "No alert, no SPI, aircraft on ground",
+        2: "Alert, no SPI, aircraft airborne",
+        3: "Alert, no SPI, aircraft on ground",
+        4: "Alert, SPI, aircraft airborne or on ground",
+        5: "No alert, SPI, aircraft airborne or on ground",
+        6: "Not assigned",
+        7: "Unknown",
+    },
+    (DataItemType.I048_230, "SI"): {0: "SI-Code Capable", 1: "II-Code Capable"},
+    (DataItemType.I048_230, "MSSC"): _NO_YES,
+    (DataItemType.I048_230, "ARC"): {0: "100 ft resolution", 1: "25 ft resolution"},
+    (DataItemType.I048_230, "AIC"): _NO_YES,
+}
+
+# Time-of-day columns (seconds since midnight UTC), shown as hh:mm:ss.sss.
+CSV_TIME_COLUMNS = frozenset({
+    (DataItemType.I021_073, "TIME OF MESSAGE RECEPTION"),
+    (DataItemType.I048_140, "ABSOLUTE TIMESTAMPING"),
+})
+
+
+def format_time_of_day(seconds: float) -> str:
+    total_ms = round(seconds * 1000)
+    hours, rest = divmod(total_ms, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours % 24:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+
+
+def _display_value(item_type: DataItemType, subfield_name: str, value: Any) -> Any:
+    # Value as shown to the user: coded values as their text, times as hh:mm:ss.
+    labels = CSV_VALUE_LABELS.get((item_type, subfield_name))
+    if labels is not None and isinstance(value, int):
+        return labels.get(value, value)
+    if (item_type, subfield_name) in CSV_TIME_COLUMNS and isinstance(value, (int, float)):
+        return format_time_of_day(value)
+    return value
 
 
 def _format_csv_value(value: Any) -> Any:
@@ -758,6 +893,10 @@ def format_asterix_csv_row(
             else:
                 column = (category, item_type, subfield_name)
                 field_values = values.get(column, [])
+            field_values = [
+                _display_value(item_type, subfield_name, field_value)
+                for field_value in field_values
+            ]
             value = (
                 "N/D"
                 if not field_values
@@ -1006,54 +1145,46 @@ def filter_messages_to_region(
                     continue
 
             aircraft_id = _region_aircraft_id(message.category, identity_items)
-            was_in_region = aircraft_id in aircraft_in_region
 
-            if (
-                message.category == CategoryMessage.CAT021
-                and aircraft_id is not None
-            ):
+            # WGS-84 position of this record, if it has one.
+            coordinates = None
+            if message.category == CategoryMessage.CAT021:
                 position = identity_items.get(DataItemType.I021_131)
-
                 if position is not None:
                     values = {
                         field.name: field.content for field in position.content
                     }
                     latitude = values.get("LATITUDE")
                     longitude = values.get("LONGITUDE")
-
                     if isinstance(latitude, (int, float)) and isinstance(
                         longitude, (int, float)
                     ):
-                        if is_inside_region(latitude, longitude):
-                            aircraft_in_region.add(aircraft_id)
-                        else:
-                            aircraft_in_region.discard(aircraft_id)
-
-            elif (
-                message.category == CategoryMessage.CAT048
-                and aircraft_id is not None
-            ):
+                        coordinates = (latitude, longitude)
+            elif message.category == CategoryMessage.CAT048:
                 coordinates = _cat048_position(identity_items)
 
-                if coordinates is not None:
-                    if is_inside_region(*coordinates):
+            # A record with a position is kept only if that position is inside
+            # the region (records outside it must not reach the CSV). A record
+            # without a position is kept if its aircraft was inside the region
+            # at its last known position.
+            if coordinates is not None:
+                inside = is_inside_region(*coordinates)
+                if aircraft_id is not None:
+                    if inside:
                         aircraft_in_region.add(aircraft_id)
                     else:
                         aircraft_in_region.discard(aircraft_id)
-
-            keep_record = aircraft_id in aircraft_in_region or (
-                message.category
-                in (CategoryMessage.CAT021, CategoryMessage.CAT048)
-                and was_in_region
-            ) or is_fixed_transponder
+                keep_record = inside
+            else:
+                keep_record = aircraft_id in aircraft_in_region
 
             if keep_record:
-                if is_fixed_transponder:
-                    reason = "l'informe prové d'un transponder fix"
-                elif aircraft_id in aircraft_in_region:
-                    reason = "l'aeronau és dins la regió"
+                if coordinates is None:
+                    reason = "sense posició; l'aeronau era dins la regió"
+                elif is_fixed_transponder:
+                    reason = "transponder fix dins la regió"
                 else:
-                    reason = "l'aeronau ja havia estat dins la regió"
+                    reason = "la posició és dins la regió"
 
                 logger.debug(
                     f"CONSERVAT CAT{message.category}, registre "
@@ -1064,8 +1195,8 @@ def filter_messages_to_region(
             else:
                 logger.debug(
                     f"DESCARTAT CAT{message.category}, registre "
-                    f"{record_number}: l'aeronau no és dins la regió "
-                    f"ni hi havia estat abans; identificador={aircraft_id}."
+                    f"{record_number}: fora de la regió; "
+                    f"identificador={aircraft_id}."
                 )
                 discarded_record_count += 1
 
@@ -1730,7 +1861,7 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         # BPS es codifica respecte a 800 hPa (LSB = 0.1 hPa).
         bps = 800 + (value & 0x0FFF) * 0.1
 
-        subfields.append(DataItemSubfield(pos=offset,name="BPS",content=bps))
+        subfields.append(DataItemSubfield(pos=0,name="BPS",content=bps))
 
         offset += 2
 
@@ -1742,7 +1873,7 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         stat = (value >> 10) & 0b1
         selected_heading = (value & 0x03FF) * 0.703125
 
-        subfields.append(DataItemSubfield(pos=offset,name="SELH", content={"HRD": hrd,"STAT": stat,"SELECTED HEADING": selected_heading}))
+        subfields.append(DataItemSubfield(pos=1,name="SELH", content={"HRD": hrd,"STAT": stat,"SELECTED HEADING": selected_heading}))
 
         offset += 2
 
@@ -1757,7 +1888,7 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         mfm_ep = (value >> 3) & 0b1
         mfm_val = (value >> 2) & 0b1
 
-        subfields.append(DataItemSubfield(pos=offset,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
+        subfields.append(DataItemSubfield(pos=2,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
 
         offset += 1
 
@@ -1785,13 +1916,12 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         else:
             longitudinal, longitudinal_status = (longitudinal_raw - 1) * 2, "VALID"
 
-        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral,"LATERAL STATUS": lateral_status,"LONGITUDINAL": longitudinal,"LONGITUDINAL STATUS": longitudinal_status}))
+        subfields.append(DataItemSubfield(pos=3,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral,"LATERAL STATUS": lateral_status,"LONGITUDINAL": longitudinal,"LONGITUDINAL STATUS": longitudinal_status}))
 
         offset += 1
 
     # Bit 4 - SGV: Surface Ground Vector
     if items_indicator & 0b00001000:
-        sgv_pos = offset
 
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
@@ -1826,11 +1956,10 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
                 sgv_content["UNDEFINED EXTENSIONS"] = sgv_content.get("UNDEFINED EXTENSIONS", 0) + 1
                 extension_fx = extension & 0b1
 
-        subfields.append(DataItemSubfield(pos=sgv_pos, name="SGV",content=sgv_content))
+        subfields.append(DataItemSubfield(pos=4, name="SGV",content=sgv_content))
 
     # Bit 3 - STA: Aircraft Status
     if items_indicator & 0b00000100:
-        sta_pos = offset
 
         value = data[offset]
 
@@ -1944,7 +2073,7 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
                                 sta_content["UNDEFINED EXTENSIONS"] = sta_content.get("UNDEFINED EXTENSIONS", 0) + 1
                                 extension_5_fx = extension & 0b1
 
-        subfields.append(DataItemSubfield(pos=sta_pos, name="STA",content=sta_content))
+        subfields.append(DataItemSubfield(pos=5, name="STA",content=sta_content))
 
     # Bit 2 - TNH: True North Heading
     if items_indicator & 0b00000010:
@@ -1952,13 +2081,12 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         true_north_heading = value * (360.0 / (2 ** 16))
 
-        subfields.append(DataItemSubfield(pos=offset,name="TNH",content=true_north_heading))
+        subfields.append(DataItemSubfield(pos=6,name="TNH",content=true_north_heading))
 
         offset += 2
 
     # Bit 1 - MES: Military Extended Squitter
     if items_indicator & 0b00000001:
-        mes_pos = offset
 
         # Primary Subfield
         primary = data[offset]
@@ -2079,7 +2207,7 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 2
 
-        subfields.append(DataItemSubfield(pos=mes_pos, name="MES", content=mes_content))
+        subfields.append(DataItemSubfield(pos=7, name="MES", content=mes_content))
 
     return subfields, offset
 
@@ -2217,38 +2345,39 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
         octet = data[idx]
         idx += 1
 
+    # pos = subfield number, so each subfield always gets the same CSV column.
     subfields = []
 
     # Subfield #1: SSR plot runlength, LSB = 360/2^13 dg
     if (primary >> 7) & 0b1:
-        subfields.append(("SRL", data[idx] * 360 / 2**13))
+        subfields.append((1, "SRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
     # Subfield #2: Number of received replies for (M)SSR, LSB = 1
     if (primary >> 6) & 0b1:
-        subfields.append(("SRR", data[idx]))
+        subfields.append((2, "SRR", data[idx]))
         idx += 1
     # Subfield #3: Amplitude of (M)SSR reply, LSB = 1 dBm (two's complement)
     if (primary >> 5) & 0b1:
-        subfields.append(("SAM", twos_complement(data[idx], 8)))
+        subfields.append((3, "SAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
     # Subfield #4: Primary plot runlength, LSB = 360/2^13 dg
     if (primary >> 4) & 0b1:
-        subfields.append(("PRL", data[idx] * 360 / 2**13))
+        subfields.append((4, "PRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
     # Subfield #5: Amplitude of primary plot, LSB = 1 dBm (two's complement)
     if (primary >> 3) & 0b1:
-        subfields.append(("PAM", twos_complement(data[idx], 8)))
+        subfields.append((5, "PAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
     # Subfield #6: Difference in range between PSR and SSR plot, LSB = 1/256 NM (two's complement)
     if (primary >> 2) & 0b1:
-        subfields.append(("RPD", twos_complement(data[idx], 8) / 256))
+        subfields.append((6, "RPD (NM)", twos_complement(data[idx], 8) / 256))
         idx += 1
     # Subfield #7: Difference in azimuth between PSR and SSR plot, LSB = 360/2^14 dg (two's complement)
     if (primary >> 1) & 0b1:
-        subfields.append(("APD", twos_complement(data[idx], 8) * 360 / 2**14))
+        subfields.append((7, "APD (deg)", twos_complement(data[idx], 8) * 360 / 2**14))
         idx += 1
 
-    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, (name, value) in enumerate(subfields)])
+    return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, name, value in subfields])
 
 def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     # 24-bit ICAO address, shown in hexadecimal like I021/080.
@@ -2292,20 +2421,30 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="MCP/FCU SELECTED ALTITUDE (ft)", content=mcp_fcu_alt_ft),
-        DataItemSubfield(pos=len(subfields), name="MCP/FCU ALT STATUS", content=mcp_fcu_alt_status),
-        DataItemSubfield(pos=len(subfields), name="FMS SELECTED ALTITUDE (ft)", content=fms_alt_ft),
-        DataItemSubfield(pos=len(subfields), name="FMS ALT STATUS", content=fms_alt_status),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC PRESSURE (mb)", content=baro_pressure_mb),
-        DataItemSubfield(pos=len(subfields), name="MODE INFO STATUS", content=mode_status),
-        DataItemSubfield(pos=len(subfields), name="VNAV MODE", content=vnav_mode),
-        DataItemSubfield(pos=len(subfields), name="ALT HOLD MODE", content=alt_hold_mode),
-        DataItemSubfield(pos=len(subfields), name="APPROACH MODE", content=approach_mode),
-        DataItemSubfield(pos=len(subfields), name="TARGET ALT SOURCE STATUS", content=target_alt_source_status),
-        DataItemSubfield(pos=len(subfields), name="TARGET ALT SOURCE", content=target_alt_source_map[target_alt_source]),
-    ])
-    return subfields
+    # Each status goes right before the value it qualifies (contiguous CSV columns).
+    return _bds_subfields((
+        ("MCP/FCU ALT STATUS", mcp_fcu_alt_status),
+        ("MCP/FCU SELECTED ALTITUDE (ft)", mcp_fcu_alt_ft),
+        ("FMS ALT STATUS", fms_alt_status),
+        ("FMS SELECTED ALTITUDE (ft)", fms_alt_ft),
+        ("BAROMETRIC PRESSURE STATUS", baro_pressure_status),
+        ("BAROMETRIC PRESSURE (mb)", baro_pressure_mb),
+        ("MODE INFO STATUS", mode_status),
+        ("VNAV MODE", vnav_mode),
+        ("ALT HOLD MODE", alt_hold_mode),
+        ("APPROACH MODE", approach_mode),
+        ("TARGET ALT SOURCE STATUS", target_alt_source_status),
+        ("TARGET ALT SOURCE", target_alt_source_map[target_alt_source]),
+    ))
+
+
+def _bds_subfields(values: tuple[tuple[str, Any], ...]) -> list[DataItemSubfield]:
+    # pos = index inside the register; I048/250 adds a per-register offset so
+    # every BDS field always gets the same CSV column, in this order.
+    return [
+        DataItemSubfield(pos=index, name=name, content=value)
+        for index, (name, value) in enumerate(values)
+    ]
 
 def _bds_field(bds_data: int, first_bit: int, last_bit: int) -> int:
     # Bits of the 56-bit MB field, numbered 1..56 from the MSB (ICAO Doc 9871).
@@ -2327,8 +2466,6 @@ def _bds_value(status: int, value: float) -> float | None:
 
 def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
     # BDS 5,0 - Track and turn report (Doc 9871 Table A-2-80).
-    subfields = []
-
     roll_angle_status = _bds_field(bds_data, 1, 1)
     roll_angle_raw = _bds_signed_field(bds_data, 2, 11)
 
@@ -2345,32 +2482,27 @@ def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
     true_airspeed_raw = _bds_field(bds_data, 47, 56)
 
     roll_angle_deg = _bds_value(roll_angle_status, roll_angle_raw * (45 / 256))
-    # Coded in [-180, +180]; shown in [0, 360) like the other track angles.
-    track_angle_deg = _bds_value(
-        track_angle_status, (track_angle_raw * (90 / 512)) % 360
-    )
+    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    track_angle_deg = _bds_value(track_angle_status, track_angle_raw * (90 / 512))
     ground_speed_kt = _bds_value(ground_speed_status, ground_speed_raw * 2)
     track_rate_degs = _bds_value(track_rate_status, track_rate_raw * (8 / 256))
     true_airspeed_kt = _bds_value(true_airspeed_status, true_airspeed_raw * 2)
 
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="ROLL ANGLE (deg)", content=roll_angle_deg),
-        DataItemSubfield(pos=len(subfields), name="ROLL ANGLE STATUS", content=roll_angle_status),
-        DataItemSubfield(pos=len(subfields), name="TRUE TRACK ANGLE (deg)", content=track_angle_deg),
-        DataItemSubfield(pos=len(subfields), name="TRACK ANGLE STATUS", content=track_angle_status),
-        DataItemSubfield(pos=len(subfields), name="GROUND SPEED (kt)", content=ground_speed_kt),
-        DataItemSubfield(pos=len(subfields), name="GROUND SPEED STATUS", content=ground_speed_status),
-        DataItemSubfield(pos=len(subfields), name="TRACK ANGLE RATE (deg/s)", content=track_rate_degs),
-        DataItemSubfield(pos=len(subfields), name="TRACK RATE STATUS", content=track_rate_status),
-        DataItemSubfield(pos=len(subfields), name="TRUE AIRSPEED (kt)", content=true_airspeed_kt),
-        DataItemSubfield(pos=len(subfields), name="TRUE AIRSPEED STATUS", content=true_airspeed_status),
-    ])
-    return subfields
+    return _bds_subfields((
+        ("ROLL ANGLE STATUS", roll_angle_status),
+        ("ROLL ANGLE (deg)", roll_angle_deg),
+        ("TRACK ANGLE STATUS", track_angle_status),
+        ("TRUE TRACK ANGLE (deg)", track_angle_deg),
+        ("GROUND SPEED STATUS", ground_speed_status),
+        ("GROUND SPEED (kt)", ground_speed_kt),
+        ("TRACK RATE STATUS", track_rate_status),
+        ("TRACK ANGLE RATE (deg/s)", track_rate_degs),
+        ("TRUE AIRSPEED STATUS", true_airspeed_status),
+        ("TRUE AIRSPEED (kt)", true_airspeed_kt),
+    ))
 
 def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
     # BDS 6,0 - Heading and speed report (Doc 9871 Table A-2-96).
-    subfields = []
-
     heading_status = _bds_field(bds_data, 1, 1)
     heading_raw = _bds_signed_field(bds_data, 2, 12)
 
@@ -2386,8 +2518,8 @@ def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
     inertial_vert_vel_status = _bds_field(bds_data, 46, 46)
     inertial_vert_vel_raw = _bds_signed_field(bds_data, 47, 56)
 
-    # Coded in [-180, +180] (e.g. 315 = -45); shown in [0, 360).
-    heading_deg = _bds_value(heading_status, (heading_raw * (90 / 512)) % 360)
+    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    heading_deg = _bds_value(heading_status, heading_raw * (90 / 512))
     ias_kt = _bds_value(ias_status, ias_raw)
     mach_val = _bds_value(mach_status, mach_raw * (2.048 / 512))
     baro_alt_rate_ftmin = _bds_value(baro_alt_rate_status, baro_alt_rate_raw * 32)
@@ -2395,19 +2527,18 @@ def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
         inertial_vert_vel_status, inertial_vert_vel_raw * 32
     )
 
-    subfields.extend([
-        DataItemSubfield(pos=len(subfields), name="MAGNETIC HEADING (deg)", content=heading_deg),
-        DataItemSubfield(pos=len(subfields), name="HEADING STATUS", content=heading_status),
-        DataItemSubfield(pos=len(subfields), name="INDICATED AIRSPEED (kt)", content=ias_kt),
-        DataItemSubfield(pos=len(subfields), name="IAS STATUS", content=ias_status),
-        DataItemSubfield(pos=len(subfields), name="MACH", content=mach_val),
-        DataItemSubfield(pos=len(subfields), name="MACH STATUS", content=mach_status),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC ALTITUDE RATE (ft/min)", content=baro_alt_rate_ftmin),
-        DataItemSubfield(pos=len(subfields), name="BAROMETRIC ALTITUDE RATE STATUS", content=baro_alt_rate_status),
-        DataItemSubfield(pos=len(subfields), name="INERTIAL VERTICAL VELOCITY (ft/min)", content=inertial_vert_vel_ftmin),
-        DataItemSubfield(pos=len(subfields), name="INERTIAL VERTICAL VELOCITY STATUS", content=inertial_vert_vel_status),
-    ])
-    return subfields
+    return _bds_subfields((
+        ("HEADING STATUS", heading_status),
+        ("MAGNETIC HEADING (deg)", heading_deg),
+        ("IAS STATUS", ias_status),
+        ("INDICATED AIRSPEED (kt)", ias_kt),
+        ("MACH STATUS", mach_status),
+        ("MACH", mach_val),
+        ("BAROMETRIC ALTITUDE RATE STATUS", baro_alt_rate_status),
+        ("BAROMETRIC ALTITUDE RATE (ft/min)", baro_alt_rate_ftmin),
+        ("INERTIAL VERTICAL VELOCITY STATUS", inertial_vert_vel_status),
+        ("INERTIAL VERTICAL VELOCITY (ft/min)", inertial_vert_vel_ftmin),
+    ))
 
 def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
     if not data:
@@ -2435,8 +2566,9 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
             else:  # bds1 == 6
                 bds_subfields = decode_bds_60(bds_data)
 
+            # Fixed column per field: BDS 4,0 -> 400+, 5,0 -> 500+, 6,0 -> 600+.
             for subfield in bds_subfields:
-                subfield.pos = len(subfields)
+                subfield.pos += bds1 * 100
                 subfields.append(subfield)
 
         offset += 8
@@ -2776,6 +2908,84 @@ def is_standard_qnh(qnh_hpa: float | None) -> bool:
         and math.isfinite(qnh_hpa)
         and STANDARD_QNH_MIN_HPA <= qnh_hpa <= STANDARD_QNH_MAX_HPA
     )
+
+
+TRANSITION_ALTITUDE_FT = 6000
+
+# Where the corrected altitude is added: next to the flight level it corrects.
+CORRECTED_ALTITUDE_SUBFIELDS = {
+    CategoryMessage.CAT021: (DataItemType.I021_145, 1, "CORRECTED ALTITUDE (ft)"),
+    CategoryMessage.CAT048: (DataItemType.I048_090, 3, "MODE C CORRECTED (ft)"),
+}
+
+
+def _record_qnh_hpa(category: CategoryMessage, items: dict[DataItemType, DataItem]) -> float | None:
+    if category is CategoryMessage.CAT021:
+        item, name = items.get(DataItemType.I021_REF), "BPS"
+    else:
+        item, name = items.get(DataItemType.I048_250), "BAROMETRIC PRESSURE (mb)"
+    if item is None:
+        return None
+    value = next((s.content for s in item.content if s.name == name), None)
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
+    # QNH correction of the Mode C / flight level (project statement):
+    #   real altitude = Mode C + (QNH - 1013.25) * 30 ft, only below the
+    #   transition altitude (6000 ft); 1013-1013.5 hPa counts as standard.
+    # The BP is not in every record (CAT048: only with BDS 4,0), so the last BP
+    # of each aircraft is reused. If the aircraft switches to standard before
+    # 6000 ft, the previous (local) BP keeps being used until 6000 ft.
+    # Messages must be in file order. None (N/D) when no BP is known yet.
+    last_qnh: dict[tuple[CategoryMessage, str], float] = {}
+    last_local_qnh: dict[tuple[CategoryMessage, str], float] = {}
+    for message in messages:
+        target = CORRECTED_ALTITUDE_SUBFIELDS.get(message.category)
+        if target is None:
+            continue
+        altitude_type, pos, name = target
+        for record in message.records:
+            items = {field.item.item_type: field.item for field in record.fields}
+            altitude_item = items.get(altitude_type)
+            if altitude_item is None:
+                continue
+            values = {s.name: s.content for s in altitude_item.content}
+            flight_level = values.get("FLIGHT LEVEL")
+            corrected = None
+            valid = isinstance(flight_level, (int, float)) and (
+                message.category is not CategoryMessage.CAT048
+                or (values.get("V") == 0 and values.get("G") == 0)
+            )
+            if valid:
+                aircraft_id = _region_aircraft_id(message.category, items)
+                key = (message.category, aircraft_id) if aircraft_id else None
+                qnh = _record_qnh_hpa(message.category, items)
+                if key is not None:
+                    if qnh is not None:
+                        last_qnh[key] = qnh
+                    else:
+                        qnh = last_qnh.get(key)
+
+                altitude_ft = flight_level * 100
+                if altitude_ft >= TRANSITION_ALTITUDE_FT:
+                    if key is not None:
+                        last_local_qnh.pop(key, None)
+                    corrected = altitude_ft
+                elif qnh is not None and not is_standard_qnh(qnh):
+                    if key is not None:
+                        last_local_qnh[key] = qnh
+                    corrected = altitude_ft + (qnh - STANDARD_QNH_HPA) * 30
+                elif qnh is not None:
+                    local_qnh = last_local_qnh.get(key) if key is not None else None
+                    corrected = (
+                        altitude_ft + (local_qnh - STANDARD_QNH_HPA) * 30
+                        if local_qnh is not None
+                        else altitude_ft
+                    )
+            if corrected is not None:
+                corrected = round(corrected, 2)
+            altitude_item.content.append(DataItemSubfield(pos=pos, name=name, content=corrected))
 
 ######################  Item decoder lookup
 
