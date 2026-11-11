@@ -266,6 +266,8 @@ ITEM_SPECS = {
     DataItemType.I021_016: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
 
     DataItemType.I021_008: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
+    # At most 2 octets: CAT021 v2.1 §5.2.40 says the LSB of the first extension
+    # is not an FX bit (bits 4/1 are L+W), so FX must not be followed there.
     DataItemType.I021_271: DataItemTypeSpec(field_type=DataFieldType.EXTENDED, max_octets=2),
     DataItemType.I021_132: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I021_250: DataItemTypeSpec(field_type=DataFieldType.REPETITIVE, repetition_size=8),
@@ -897,6 +899,7 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
     gc.disable()
     try:
         messages: list[AsterixMessage] = []
+        skipped_categories: dict[int, int] = {}
         offset = 0
         chunk_len = len(chunk)
         while offset + MIN_MESSAGE_LENGTH <= chunk_len:
@@ -932,7 +935,16 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
                         offset,
                         error,
                     )
+            else:
+                skipped_categories[category] = skipped_categories.get(category, 0) + 1
             offset = end
+        # One summary line per chunk instead of one line per skipped message.
+        for category, count in sorted(skipped_categories.items()):
+            logger.warning(
+                "CAT%03d: %d missatges ignorats; categoria no suportada.",
+                category,
+                count,
+            )
         return messages
     finally:
         if gc_was_enabled:
@@ -1402,6 +1414,14 @@ def decode_records_message(
             fspec += fspec_bits[fspec_octet]
             if k < dispatch_len:
                 present += dispatch[k][fspec_octet]
+            elif fspec_octet & 0xFE:
+                # Presence bits beyond the UAP: the length of those items is
+                # unknown, so the record cannot be read.
+                raise ValueError(
+                    f"{category.name}: l'octet {k + 1} de l'FSPEC indica "
+                    f"FRN més enllà de l'UAP (FRN > {dispatch_len * 7}); "
+                    "no es pot descodificar la resta del registre"
+                )
             k += 1
             if not fspec_octet & 1:
                 break
@@ -1507,7 +1527,15 @@ def compound_item_end(
 
 
 def length_indicated_item_end(data: bytes, offset: int, _param: None) -> int:
-    return offset + data[offset]
+    length = data[offset]
+    if length == 0:
+        # LEN includes its own octet, so 0 is invalid: the item length is
+        # unknown and every following item would be read from a wrong offset.
+        raise ValueError(
+            "camp amb longitud indicada (REF/SPF) amb LEN=0; no es pot "
+            "saber la longitud del camp ni descodificar la resta del registre"
+        )
+    return offset + length
 
 
 def fixed_item_end(data: bytes, offset: int, length: int) -> int:
@@ -1610,9 +1638,9 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
                 ("CL", (octet >> 1) & 0b11),
             )
         elif extent_index == 2:
-            # Error Conditions (bit 8 spare)
+            # Error Conditions (CAT021 v2.1: bits 8/7 spare)
             extent_subfields = (
-                ("LLC", (octet >> 6) & 0b1),
+                ("SPARE", (octet >> 6) & 0b1),
                 ("IPC", (octet >> 5) & 0b1),
                 ("NOGO", (octet >> 4) & 0b1),
                 ("CPR", (octet >> 3) & 0b1),
@@ -1853,12 +1881,27 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
     if items_indicator & 0b00010000:
         value = data[offset]
 
+        # Bits 8/6, coded as in DO-260B: bit 8 = direction (0 left, 1 right),
+        # bits 7/6 = magnitude in steps of 2 m. Left with magnitude 0 (000)
+        # means no data; right with magnitude 0 (100) means 0 m.
         lateral_direction = (value >> 7) & 0b1
-        lateral_magnitude = (value >> 6) & 0b11  # FIXED: Changed from >> 5 to >> 6
+        lateral_magnitude = (value >> 5) & 0b11
+        if lateral_direction == 0 and lateral_magnitude == 0:
+            lateral, lateral_status = None, "NO DATA"
+        else:
+            lateral, lateral_status = lateral_magnitude * 2, "VALID"
 
-        longitudinal = value & 0b00011111
+        # Bits 5/1, coded as in DO-260B: 0 = no data, 1 = offset already
+        # applied by the sensor, N >= 2 = (N - 1) * 2 m (2 m to 60 m).
+        longitudinal_raw = value & 0b00011111
+        if longitudinal_raw == 0:
+            longitudinal, longitudinal_status = None, "NO DATA"
+        elif longitudinal_raw == 1:
+            longitudinal, longitudinal_status = None, "APPLIED BY SENSOR"
+        else:
+            longitudinal, longitudinal_status = (longitudinal_raw - 1) * 2, "VALID"
 
-        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral_magnitude * 2,"LONGITUDINAL": longitudinal * 2}))
+        subfields.append(DataItemSubfield(pos=offset,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral,"LATERAL STATUS": lateral_status,"LONGITUDINAL": longitudinal,"LONGITUDINAL STATUS": longitudinal_status}))
 
         offset += 1
 
@@ -1891,6 +1934,14 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 1
 
+            # No further extensions are defined, but if FX=1 they are still
+            # part of SGV: consume them so the next REF items stay aligned.
+            while extension_fx:
+                extension = data[offset]
+                offset += 1
+                sgv_content["UNDEFINED EXTENSIONS"] = sgv_content.get("UNDEFINED EXTENSIONS", 0) + 1
+                extension_fx = extension & 0b1
+
         subfields.append(DataItemSubfield(pos=sgv_pos, name="SGV",content=sgv_content))
 
     # Bit 3 - STA: Aircraft Status
@@ -1902,8 +1953,8 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         es = (value >> 7) & 0b1
         uat = (value >> 6) & 0b1
         rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 4) & 0b11  # FIXED: Changed from >> 3 to >> 4
-        rrl_ep = (value >> 3) & 0b1   # FIXED: Changed from >> 2 to >> 3
+        rce_val = (value >> 3) & 0b11  # bits 5/4
+        rrl_ep = (value >> 2) & 0b1    # bit 3
         rrl_val = (value >> 1) & 0b1
         fx = value & 0b1
 
@@ -2000,6 +2051,14 @@ def _decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
                             sta_content["EXTENSION 5 FX"] = extension_5_fx
 
                             offset += 1
+
+                            # No further extensions are defined, but if FX=1 they are
+                            # still part of STA: consume them so TNH/MES stay aligned.
+                            while extension_5_fx:
+                                extension = data[offset]
+                                offset += 1
+                                sta_content["UNDEFINED EXTENSIONS"] = sta_content.get("UNDEFINED EXTENSIONS", 0) + 1
+                                extension_5_fx = extension & 0b1
 
         subfields.append(DataItemSubfield(pos=sta_pos, name="STA",content=sta_content))
 
@@ -2340,11 +2399,11 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     target_alt_source_status = (bds_data >> 2) & 0x1  # Bit 54
     target_alt_source = bds_data & 0x3  # Bits 55-56
 
-    mcp_fcu_alt_ft = mcp_fcu_alt_raw * 16
-    fms_alt_ft = fms_alt_raw * 16
-    # Sense el bit d'estat, el camp de pressió no és vàlid.
-    baro_pressure_mb = (
-        800 + (baro_pressure_raw * 0.1) if baro_pressure_status else None
+    # Sense el bit d'estat, el valor no és vàlid (None), com a BDS 5,0 i 6,0.
+    mcp_fcu_alt_ft = _bds_value(mcp_fcu_alt_status, mcp_fcu_alt_raw * 16)
+    fms_alt_ft = _bds_value(fms_alt_status, fms_alt_raw * 16)
+    baro_pressure_mb = _bds_value(
+        baro_pressure_status, 800 + baro_pressure_raw * 0.1
     )
 
     target_alt_source_map = {0: "UNKNOWN", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
