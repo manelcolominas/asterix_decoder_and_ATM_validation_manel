@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import logging
 import marshal
 import math
 import os
@@ -12,6 +13,7 @@ import time
 
 from enum import Enum, IntEnum
 from functools import partial
+from operator import attrgetter
 from typing import Any
 
 
@@ -477,18 +479,51 @@ def run_pipeline(
 def iter_csv_values(message: AsterixMessage) -> Iterator[tuple[tuple[CategoryMessage, DataItemType, str], int, Any]]:
     for record in message.records:
         for field in record.fields:
-            for subfield in field.item.content:
-                pending = [(subfield.name, subfield.content)]
-                while pending:
-                    name, content = pending.pop()
-                    if isinstance(content, dict):
-                        pending.extend(
-                            (f"{name}.{nested_name}", nested_content)
-                            for nested_name, nested_content in reversed(tuple(content.items()))
-                        )
-                    else:
-                        column = (message.category, field.item.item_type, name)
-                        yield column, subfield.pos, content
+            yield from _iter_item_csv_values(message.category, field.item)
+
+
+def _iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[tuple[tuple[CategoryMessage, DataItemType, str], int, Any]]:
+    for subfield in item.content:
+        pending = [(subfield.name, subfield.content)]
+        while pending:
+            name, content = pending.pop()
+            if isinstance(content, dict):
+                pending.extend(
+                    (f"{name}.{nested_name}", nested_content)
+                    for nested_name, nested_content in reversed(tuple(content.items()))
+                )
+            else:
+                column = (category, item.item_type, name)
+                yield column, subfield.pos, content
+
+
+# Contents that never expand into nested columns (only dicts do).
+_CSV_LEAF_TYPES = frozenset({int, float, str, bool, type(None), list, tuple})
+_SUBFIELD_POS_NAME = attrgetter("pos", "name")
+_SUBFIELD_CONTENT = attrgetter("content")
+
+
+def _csv_content_shape(content: Any) -> Any:
+    # The part of a content that decides its CSV columns: the (nested) keys of
+    # a dict; None for any other value.
+    if isinstance(content, dict):
+        return tuple(
+            (name, _csv_content_shape(value)) for name, value in content.items()
+        )
+    return None
+
+
+def _csv_item_signature(category: CategoryMessage, item: DataItem) -> tuple:
+    # Two items with the same signature produce exactly the same CSV columns at
+    # the same positions. Built with attrgetter/map so the per-subfield work
+    # runs in C; the dict shapes are only computed when there is a dict.
+    content = item.content
+    signature = (category, item.item_type, tuple(map(_SUBFIELD_POS_NAME, content)))
+    if not _CSV_LEAF_TYPES.issuperset(map(type, map(_SUBFIELD_CONTENT, content))):
+        signature += (
+            tuple(_csv_content_shape(subfield.content) for subfield in content),
+        )
+    return signature
 
 
 # Text shown in the CSV / messages table for coded subfield values, taken
@@ -723,11 +758,24 @@ def get_asterix_csv_columns(
     }
     column_positions: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
     column_discovery_order: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
+    # Most items repeat the same structure millions of times. An item with an
+    # already seen signature only yields columns that are already known, at the
+    # same positions, so skipping it changes neither the columns nor their
+    # discovery order.
+    seen_signatures: set[tuple] = set()
     for message in asterix_messages:
-        for column, position, _ in iter_csv_values(message):
-            if column not in column_discovery_order:
-                column_discovery_order[column] = len(column_discovery_order)
-            column_positions[column] = min(position, column_positions.get(column, position))
+        category = message.category
+        for record in message.records:
+            for field in record.fields:
+                item = field.item
+                signature = _csv_item_signature(category, item)
+                if signature in seen_signatures:
+                    continue
+                seen_signatures.add(signature)
+                for column, position, _ in _iter_item_csv_values(category, item):
+                    if column not in column_discovery_order:
+                        column_discovery_order[column] = len(column_discovery_order)
+                    column_positions[column] = min(position, column_positions.get(column, position))
 
     normalized_column_positions: dict[
         tuple[CategoryMessage | None, DataItemType | None, str], int
@@ -949,19 +997,45 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
         aircraft_in_region: set[str] = set()
         chunk_count = 0
         decoded_message_count = 0
-        for chunk in iter_decoded_chunks(data):
-            chunk_count += 1
-            decoded_message_count += len(chunk)
-            filtered_chunk = filter_messages_to_region(
-                chunk, aircraft_in_region
-            )
-            messages.extend(filtered_chunk)
-            logger.debug(
-                "Bloc %d: %d missatges descodificats, %d conservats",
-                chunk_count,
-                len(chunk),
-                len(filtered_chunk),
-            )
+        if logger.isEnabledFor(logging.DEBUG):
+            # Slow path, only for debugging: every record is sent back to the
+            # main process so that filter_messages_to_region can log each one.
+            for chunk in iter_decoded_chunks(data):
+                chunk_count += 1
+                decoded_message_count += len(chunk)
+                filtered_chunk = filter_messages_to_region(
+                    chunk, aircraft_in_region
+                )
+                messages.extend(filtered_chunk)
+                logger.debug(
+                    "Bloc %d: %d missatges descodificats, %d conservats",
+                    chunk_count,
+                    len(chunk),
+                    len(filtered_chunk),
+                )
+        else:
+            # The workers already dropped the records whose fate does not
+            # depend on the region state (prefilter_region_messages); here the
+            # rest are applied in file order, so the result is the same as
+            # filter_messages_to_region.
+            category_by_value = _CATEGORY_BY_VALUE
+            for chunk_message_count, prefiltered, build_record in iter_region_chunks(data):
+                chunk_count += 1
+                decoded_message_count += chunk_message_count
+                for category_value, length, entries in prefiltered:
+                    records = [
+                        build_record(record)
+                        for decision, aircraft_id, record in entries
+                        if apply_region_decision(
+                            decision, aircraft_id, aircraft_in_region
+                        )
+                    ]
+                    if records:
+                        messages.append(
+                            AsterixMessage(
+                                category_by_value[category_value], length, records
+                            )
+                        )
 
         logger.info(
             "Filtratge completat: %d blocs, %d missatges descodificats, "
@@ -1070,23 +1144,136 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             gc.enable()
 
 
+# Region decision of one record (see classify_region_record). Only INSIDE,
+# OUTSIDE and NO_POSITION depend on / change the region state.
+REGION_GROUND = 0        # CAT021 GBS=1: discarded, region state unchanged
+REGION_NOT_AIRCRAFT = 1  # CAT048 report not from an aircraft: discarded, unchanged
+REGION_INSIDE = 2        # position inside the region: kept, aircraft enters it
+REGION_OUTSIDE = 3       # position outside the region: discarded, aircraft leaves it
+REGION_NO_POSITION = 4   # no position: kept only if its aircraft is in the region
+
+
+def classify_region_record(
+    category: CategoryMessage, record: DataRecord
+) -> tuple[int, str | None, bool, Any]:
+    # Part of the region filter that only looks at the record itself, so it can
+    # run in the decoding workers. Returns
+    #   (decision, aircraft_id, is_fixed_transponder, report_type)
+    # where the last two are only used for the log messages.
+    if is_cat021_ground_record(category, record):
+        return REGION_GROUND, None, False, None
+
+    identity_types = (
+        CAT021_REGION_IDENTITY_ITEMS
+        if category == CategoryMessage.CAT021
+        else CAT048_REGION_IDENTITY_ITEMS
+    )
+    identity_items = {
+        field.item.item_type: field.item
+        for field in record.fields
+        if field.item.item_type in identity_types
+    }
+
+    is_fixed_transponder = False
+    report_type = None
+    if category == CategoryMessage.CAT048:
+        report_descriptor = identity_items.get(DataItemType.I048_020)
+        report_type = (
+            next(
+                (
+                    field.content
+                    for field in report_descriptor.content
+                    if field.name == "TYP"
+                ),
+                None,
+            )
+            if report_descriptor is not None
+            else None
+        )
+        report_origin = (
+            next(
+                (
+                    field.content
+                    for field in report_descriptor.content
+                    if field.name == "RAB"
+                ),
+                None,
+            )
+            if report_descriptor is not None
+            else None
+        )
+        is_fixed_transponder = is_cat048_fixed_transponder_report(report_origin)
+
+        if not is_cat048_aircraft_report(report_type) and not is_fixed_transponder:
+            return REGION_NOT_AIRCRAFT, None, False, report_type
+
+    aircraft_id = _region_aircraft_id(category, identity_items)
+
+    # WGS-84 position of this record, if it has one.
+    coordinates = None
+    if category == CategoryMessage.CAT021:
+        position = identity_items.get(DataItemType.I021_131)
+        if position is not None:
+            values = {field.name: field.content for field in position.content}
+            latitude = values.get("LATITUDE")
+            longitude = values.get("LONGITUDE")
+            if isinstance(latitude, (int, float)) and isinstance(
+                longitude, (int, float)
+            ):
+                coordinates = (latitude, longitude)
+    elif category == CategoryMessage.CAT048:
+        coordinates = _cat048_position(identity_items)
+
+    if coordinates is None:
+        decision = REGION_NO_POSITION
+    elif is_inside_region(*coordinates):
+        decision = REGION_INSIDE
+    else:
+        decision = REGION_OUTSIDE
+    return decision, aircraft_id, is_fixed_transponder, report_type
+
+
+def apply_region_decision(
+    decision: int, aircraft_id: str | None, aircraft_in_region: set[str]
+) -> bool:
+    # Part of the region filter that depends on the previous records: updates
+    # aircraft_in_region and says whether the record is kept. Records must be
+    # applied in file order.
+    # A record with a position is kept only if that position is inside the
+    # region (records outside it must not reach the CSV). A record without a
+    # position is kept if its aircraft was inside the region at its last known
+    # position.
+    if decision == REGION_INSIDE:
+        if aircraft_id is not None:
+            aircraft_in_region.add(aircraft_id)
+        return True
+    if decision == REGION_OUTSIDE:
+        if aircraft_id is not None:
+            aircraft_in_region.discard(aircraft_id)
+        return False
+    if decision == REGION_NO_POSITION:
+        return aircraft_id in aircraft_in_region
+    return False
+
+
 def filter_messages_to_region(
     messages: list[AsterixMessage], aircraft_in_region: set[str]
 ) -> list[AsterixMessage]:
+    # Whole region filter in one process, with one DEBUG line per record.
+    # decode_asterix_messages_in_region only uses it when DEBUG is enabled;
+    # otherwise the stateless part runs in the workers (prefilter_region_messages).
     filtered_messages: list[AsterixMessage] = []
     kept_record_count = 0
     discarded_record_count = 0
 
     for message in messages:
         filtered_records: list[DataRecord] = []
-        identity_types = (
-            CAT021_REGION_IDENTITY_ITEMS
-            if message.category == CategoryMessage.CAT021
-            else CAT048_REGION_IDENTITY_ITEMS
-        )
 
         for record_number, record in enumerate(message.records, start=1):
-            if is_cat021_ground_record(message.category, record):
+            decision, aircraft_id, is_fixed_transponder, report_type = (
+                classify_region_record(message.category, record)
+            )
+            if decision == REGION_GROUND:
                 logger.debug(
                     "DESCARTAT CAT021, registre %d: GBS indica aeronau "
                     "o vehicle a terra.",
@@ -1094,92 +1281,23 @@ def filter_messages_to_region(
                 )
                 discarded_record_count += 1
                 continue
-
-            identity_items = {
-                field.item.item_type: field.item
-                for field in record.fields
-                if field.item.item_type in identity_types
-            }
-
-            is_fixed_transponder = False
-            if message.category == CategoryMessage.CAT048:
-                report_descriptor = identity_items.get(DataItemType.I048_020)
-                report_type = (
-                    next(
-                        (
-                            field.content
-                            for field in report_descriptor.content
-                            if field.name == "TYP"
-                        ),
-                        None,
-                    )
-                    if report_descriptor is not None
-                    else None
+            if decision == REGION_NOT_AIRCRAFT:
+                logger.debug(
+                    "DESCARTAT CAT%d, registre %d: el tipus d'informe "
+                    "CAT048 (%s) no és d'aeronau.",
+                    message.category,
+                    record_number,
+                    report_type,
                 )
-                report_origin = (
-                    next(
-                        (
-                            field.content
-                            for field in report_descriptor.content
-                            if field.name == "RAB"
-                        ),
-                        None,
-                    )
-                    if report_descriptor is not None
-                    else None
-                )
-                is_fixed_transponder = is_cat048_fixed_transponder_report(
-                    report_origin
-                )
+                discarded_record_count += 1
+                continue
 
-                if (
-                    not is_cat048_aircraft_report(report_type)
-                    and not is_fixed_transponder
-                ):
-                    logger.debug(
-                        f"DESCARTAT CAT{message.category}, registre "
-                        f"{record_number}: el tipus d'informe CAT048 "
-                        f"({report_type}) no és d'aeronau."
-                    )
-                    discarded_record_count += 1
-                    continue
-
-            aircraft_id = _region_aircraft_id(message.category, identity_items)
-
-            # WGS-84 position of this record, if it has one.
-            coordinates = None
-            if message.category == CategoryMessage.CAT021:
-                position = identity_items.get(DataItemType.I021_131)
-                if position is not None:
-                    values = {
-                        field.name: field.content for field in position.content
-                    }
-                    latitude = values.get("LATITUDE")
-                    longitude = values.get("LONGITUDE")
-                    if isinstance(latitude, (int, float)) and isinstance(
-                        longitude, (int, float)
-                    ):
-                        coordinates = (latitude, longitude)
-            elif message.category == CategoryMessage.CAT048:
-                coordinates = _cat048_position(identity_items)
-
-            # A record with a position is kept only if that position is inside
-            # the region (records outside it must not reach the CSV). A record
-            # without a position is kept if its aircraft was inside the region
-            # at its last known position.
-            if coordinates is not None:
-                inside = is_inside_region(*coordinates)
-                if aircraft_id is not None:
-                    if inside:
-                        aircraft_in_region.add(aircraft_id)
-                    else:
-                        aircraft_in_region.discard(aircraft_id)
-                keep_record = inside
-            else:
-                keep_record = aircraft_id in aircraft_in_region
+            keep_record = apply_region_decision(
+                decision, aircraft_id, aircraft_in_region
+            )
 
             if keep_record:
-                if coordinates is None:
+                if decision == REGION_NO_POSITION:
                     reason = "sense posició; l'aeronau era dins la regió"
                 elif is_fixed_transponder:
                     reason = "transponder fix dins la regió"
@@ -1187,16 +1305,21 @@ def filter_messages_to_region(
                     reason = "la posició és dins la regió"
 
                 logger.debug(
-                    f"CONSERVAT CAT{message.category}, registre "
-                    f"{record_number}: {reason}; identificador={aircraft_id}."
+                    "CONSERVAT CAT%d, registre %d: %s; identificador=%s.",
+                    message.category,
+                    record_number,
+                    reason,
+                    aircraft_id,
                 )
                 filtered_records.append(record)
                 kept_record_count += 1
             else:
                 logger.debug(
-                    f"DESCARTAT CAT{message.category}, registre "
-                    f"{record_number}: fora de la regió; "
-                    f"identificador={aircraft_id}."
+                    "DESCARTAT CAT%d, registre %d: fora de la regió; "
+                    "identificador=%s.",
+                    message.category,
+                    record_number,
+                    aircraft_id,
                 )
                 discarded_record_count += 1
 
@@ -1205,8 +1328,8 @@ def filter_messages_to_region(
             filtered_messages.append(message)
         else:
             logger.debug(
-                f"DESCARTAT missatge CAT{message.category}: "
-                "no contenia cap registre conservat."
+                "DESCARTAT missatge CAT%d: no contenia cap registre conservat.",
+                message.category,
             )
 
     logger.debug(
@@ -1286,25 +1409,45 @@ _ITEM_TYPE_BY_VALUE = {item_type.value: item_type for item_type in DataItemType}
 _FIELD_TYPE_BY_VALUE = {field_type.value: field_type for field_type in DataFieldType}
 
 
+def _encode_record(record: DataRecord) -> tuple:
+    return (
+        record.fspec,
+        [
+            (
+                field.item.item_type.value,
+                field.field_type.value,
+                [(s.pos, s.name, s.content) for s in field.item.content],
+            )
+            for field in record.fields
+        ],
+    )
+
+
+def _rebuild_record(encoded: tuple) -> DataRecord:
+    item_type_by_value = _ITEM_TYPE_BY_VALUE
+    field_type_by_value = _FIELD_TYPE_BY_VALUE
+    fspec, fields = encoded
+    return DataRecord(
+        fspec,
+        [
+            DataField(
+                DataItem(
+                    item_type_by_value[item_type],
+                    [DataItemSubfield(pos, name, content) for pos, name, content in subfields],
+                ),
+                field_type_by_value[field_type],
+            )
+            for item_type, field_type, subfields in fields
+        ],
+    )
+
+
 def _encode_messages(messages: list[AsterixMessage]) -> list[tuple]:
     return [
         (
             message.category.value,
             message.length,
-            [
-                (
-                    record.fspec,
-                    [
-                        (
-                            field.item.item_type.value,
-                            field.field_type.value,
-                            [(s.pos, s.name, s.content) for s in field.item.content],
-                        )
-                        for field in record.fields
-                    ],
-                )
-                for record in message.records
-            ],
+            [_encode_record(record) for record in message.records],
         )
         for message in messages
     ]
@@ -1312,28 +1455,11 @@ def _encode_messages(messages: list[AsterixMessage]) -> list[tuple]:
 
 def _rebuild_messages(encoded: list[tuple]) -> list[AsterixMessage]:
     category_by_value = _CATEGORY_BY_VALUE
-    item_type_by_value = _ITEM_TYPE_BY_VALUE
-    field_type_by_value = _FIELD_TYPE_BY_VALUE
     return [
         AsterixMessage(
             category_by_value[category],
             length,
-            [
-                DataRecord(
-                    fspec,
-                    [
-                        DataField(
-                            DataItem(
-                                item_type_by_value[item_type],
-                                [DataItemSubfield(pos, name, content) for pos, name, content in subfields],
-                            ),
-                            field_type_by_value[field_type],
-                        )
-                        for item_type, field_type, subfields in fields
-                    ],
-                )
-                for fspec, fields in records
-            ],
+            [_rebuild_record(record) for record in records],
         )
         for category, length, records in encoded
     ]
@@ -1376,6 +1502,101 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
         )
         for payload in payloads:
             yield load_message_chunk_from_transfer(payload)
+
+
+# Region filter split between the workers and the main process. Only ~13 % of
+# the records survive the region filter, so dropping the others in the workers
+# avoids sending and rebuilding most of the decoded objects. A prefiltered
+# chunk is a list of (category value, message length, entries), one per message
+# that still has entries, with one (decision, aircraft_id, record) entry per
+# record whose fate depends on the region state (in file order):
+# - REGION_INSIDE: the record, to keep it and mark its aircraft as inside.
+# - REGION_OUTSIDE: record None; only its aircraft_id matters, to mark the
+#   aircraft as outside (the record itself is always discarded).
+# - REGION_NO_POSITION: the record, kept if its aircraft is inside by then.
+# Ground / non-aircraft records, and outside or position-less records without
+# an aircraft_id, never change the state nor reach the result: they are dropped.
+
+def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
+    prefiltered = []
+    for message in messages:
+        category = message.category
+        entries = []
+        for record in message.records:
+            decision, aircraft_id, _, _ = classify_region_record(category, record)
+            if decision == REGION_INSIDE:
+                entries.append((decision, aircraft_id, record))
+            elif aircraft_id is None:
+                continue
+            elif decision == REGION_OUTSIDE:
+                entries.append((decision, aircraft_id, None))
+            elif decision == REGION_NO_POSITION:
+                entries.append((decision, aircraft_id, record))
+        if entries:
+            prefiltered.append((category.value, message.length, entries))
+    return prefiltered
+
+
+def decode_region_chunk_for_transfer(chunk: bytes) -> tuple[int, bytes, bytes]:
+    # Runs in the worker processes. Returns (decoded message count, kind, blob).
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        messages = decode_message_chunk(chunk)
+        prefiltered = prefilter_region_messages(messages)
+        try:
+            encoded = [
+                (
+                    category_value,
+                    length,
+                    [
+                        (
+                            decision,
+                            aircraft_id,
+                            None if record is None else _encode_record(record),
+                        )
+                        for decision, aircraft_id, record in entries
+                    ],
+                )
+                for category_value, length, entries in prefiltered
+            ]
+            return len(messages), b"M", marshal.dumps(encoded)
+        except ValueError:
+            # Some content is not marshal-able: fall back to pickling the objects.
+            return (
+                len(messages),
+                b"P",
+                pickle.dumps(prefiltered, protocol=pickle.HIGHEST_PROTOCOL),
+            )
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def _keep_record(record: DataRecord) -> DataRecord:
+    return record
+
+
+def iter_region_chunks(data: bytes) -> Iterator[tuple[int, list[tuple], Any]]:
+    # Yields (decoded message count, prefiltered chunk, build_record) for each
+    # chunk, in file order. build_record turns an entry's record into the
+    # DataRecord (it is only called for the records that are kept).
+    if len(data) < PARALLEL_MIN_BYTES:
+        for chunk in iter_asterix_chunks(data):
+            messages = decode_message_chunk(chunk)
+            yield len(messages), prefilter_region_messages(messages), _keep_record
+        return
+
+    with ProcessPoolExecutor() as executor:
+        payloads = executor.map(
+            decode_region_chunk_for_transfer,
+            iter_asterix_chunks(data, _chunk_size_for(len(data))),
+        )
+        for message_count, kind, blob in payloads:
+            if kind == b"P":
+                yield message_count, pickle.loads(blob), _keep_record
+            else:
+                yield message_count, marshal.loads(blob), _rebuild_record
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
