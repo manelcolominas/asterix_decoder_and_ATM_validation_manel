@@ -113,8 +113,14 @@ def filter_asterix_messages(
                     is_pure_blanc = is_cat048_aircraft_report(
                         report_type
                     ) and not is_cat048_mode_s_report(report_type)
+                    mode_3a_values = get_item_values(
+                        record, DataItemType.I048_070.value
+                    )
                     is_fixed_transponder = is_cat048_fixed_transponder_report(
-                        report_origin
+                        report_origin,
+                        mode_3a_values.get("MODE 3A")
+                        if mode_3a_values is not None
+                        else None,
                     )
                     if not (
                         (include_pure_blanc and is_pure_blanc)

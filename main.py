@@ -1202,7 +1202,22 @@ def classify_region_record(
             if report_descriptor is not None
             else None
         )
-        is_fixed_transponder = is_cat048_fixed_transponder_report(report_origin)
+        mode_3a_item = identity_items.get(DataItemType.I048_070)
+        mode_3a = (
+            next(
+                (
+                    field.content
+                    for field in mode_3a_item.content
+                    if field.name == "MODE 3A"
+                ),
+                None,
+            )
+            if mode_3a_item is not None
+            else None
+        )
+        is_fixed_transponder = is_cat048_fixed_transponder_report(
+            report_origin, mode_3a
+        )
 
         if not is_cat048_aircraft_report(report_type) and not is_fixed_transponder:
             return REGION_NOT_AIRCRAFT, None, False, report_type
@@ -2891,8 +2906,16 @@ def is_cat048_aircraft_report(report_type: object) -> bool:
     return isinstance(report_type, int) and 1 <= report_type <= 7
 
 
-def is_cat048_fixed_transponder_report(report_origin: object) -> bool:
-    return report_origin == 1
+CAT048_FIXED_TRANSPONDER_MODE_3A = "7777"
+
+
+def is_cat048_fixed_transponder_report(
+    report_origin: object, mode_3a: object = None
+) -> bool:
+    # The field monitor (fixed transponder) may come with RAB = 1 in I048/020,
+    # but the BCN radar data flags it with RAB = 0 and the reserved Mode 3/A
+    # code 7777 (I048/070), so either of the two identifies it.
+    return report_origin == 1 or mode_3a == CAT048_FIXED_TRANSPONDER_MODE_3A
 
 
 def is_cat048_mode_s_report(report_type: object) -> bool:
@@ -3000,6 +3023,7 @@ CAT048_REGION_IDENTITY_ITEMS = frozenset(
         DataItemType.I048_040,
         DataItemType.I048_090,
         DataItemType.I048_020,
+        DataItemType.I048_070,
         DataItemType.I048_010,
         DataItemType.I048_161,
         DataItemType.I048_220,
