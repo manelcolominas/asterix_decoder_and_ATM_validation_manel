@@ -1147,7 +1147,7 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
 # Region decision of one record (see classify_region_record). Only INSIDE,
 # OUTSIDE and NO_POSITION depend on / change the region state.
 REGION_GROUND = 0        # CAT021 GBS=1: discarded, region state unchanged
-REGION_NOT_AIRCRAFT = 1  # CAT048 report not from an aircraft: discarded, unchanged
+REGION_ALWAYS_KEPT = 1   # CAT048 without position (e.g. track end): kept, unchanged
 REGION_INSIDE = 2        # position inside the region: kept, aircraft enters it
 REGION_OUTSIDE = 3       # position outside the region: discarded, aircraft leaves it
 REGION_NO_POSITION = 4   # no position: kept only if its aircraft is in the region
@@ -1219,9 +1219,6 @@ def classify_region_record(
             report_origin, mode_3a
         )
 
-        if not is_cat048_aircraft_report(report_type) and not is_fixed_transponder:
-            return REGION_NOT_AIRCRAFT, None, False, report_type
-
     aircraft_id = _region_aircraft_id(category, identity_items)
 
     # WGS-84 position of this record, if it has one.
@@ -1240,7 +1237,14 @@ def classify_region_record(
         coordinates = _cat048_position(identity_items)
 
     if coordinates is None:
-        decision = REGION_NO_POSITION
+        # CAT048 records without I048/040 (all TYP = 0, track-end messages
+        # with TRE = 1) cannot be located, so they are always kept, whatever
+        # the report type. Any CAT048 report type is kept if it is inside.
+        decision = (
+            REGION_ALWAYS_KEPT
+            if category == CategoryMessage.CAT048
+            else REGION_NO_POSITION
+        )
     elif is_inside_region(*coordinates):
         decision = REGION_INSIDE
     else:
@@ -1268,7 +1272,7 @@ def apply_region_decision(
         return False
     if decision == REGION_NO_POSITION:
         return aircraft_id in aircraft_in_region
-    return False
+    return decision == REGION_ALWAYS_KEPT
 
 
 def filter_messages_to_region(
@@ -1296,23 +1300,17 @@ def filter_messages_to_region(
                 )
                 discarded_record_count += 1
                 continue
-            if decision == REGION_NOT_AIRCRAFT:
-                logger.debug(
-                    "DESCARTAT CAT%d, registre %d: el tipus d'informe "
-                    "CAT048 (%s) no és d'aeronau.",
-                    message.category,
-                    record_number,
-                    report_type,
-                )
-                discarded_record_count += 1
-                continue
 
             keep_record = apply_region_decision(
                 decision, aircraft_id, aircraft_in_region
             )
 
             if keep_record:
-                if decision == REGION_NO_POSITION:
+                if decision == REGION_ALWAYS_KEPT:
+                    reason = (
+                        f"CAT048 sense posició (tipus d'informe {report_type})"
+                    )
+                elif decision == REGION_NO_POSITION:
                     reason = "sense posició; l'aeronau era dins la regió"
                 elif is_fixed_transponder:
                     reason = "transponder fix dins la regió"
@@ -1529,7 +1527,8 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
 # - REGION_OUTSIDE: record None; only its aircraft_id matters, to mark the
 #   aircraft as outside (the record itself is always discarded).
 # - REGION_NO_POSITION: the record, kept if its aircraft is inside by then.
-# Ground / non-aircraft records, and outside or position-less records without
+# - REGION_ALWAYS_KEPT: the record (CAT048 without position), always kept.
+# Ground records, and outside or position-less records without
 # an aircraft_id, never change the state nor reach the result: they are dropped.
 
 def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
@@ -1539,7 +1538,7 @@ def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
         entries = []
         for record in message.records:
             decision, aircraft_id, _, _ = classify_region_record(category, record)
-            if decision == REGION_INSIDE:
+            if decision == REGION_INSIDE or decision == REGION_ALWAYS_KEPT:
                 entries.append((decision, aircraft_id, record))
             elif aircraft_id is None:
                 continue
