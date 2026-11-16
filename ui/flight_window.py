@@ -332,16 +332,34 @@ class FlightWindow(QMainWindow):
             checkbox.toggled.connect(self._refresh_asterix_messages_view)
             filters_layout.addWidget(checkbox)
 
-        filters_layout.addWidget(
-            QLabel("Tipus d'objectiu (cap selecció: tots):")
+        target_type_layout = QHBoxLayout()
+        target_type_layout.addWidget(
+            QLabel("Tipus d'objectiu CAT048 (cap selecció: tots):")
         )
         self.asterix_report_type_filters = {
-            "pure_blanc": QCheckBox("Blanc pur"),
-            "fixed_transponder": QCheckBox("Transponder fix"),
+            "show_pure_blanc": QCheckBox("Mostra blancs purs"),
+            "show_fixed_transponder": QCheckBox("Mostra transponder fix"),
+            "hide_pure_blanc": QCheckBox("Elimina blancs purs"),
+            "hide_fixed_transponder": QCheckBox("Elimina transponder fix"),
         }
-        for checkbox in self.asterix_report_type_filters.values():
-            checkbox.toggled.connect(self._refresh_asterix_messages_view)
-            filters_layout.addWidget(checkbox)
+        # "Mostra X" i "Elimina X" són excloents entre si.
+        opposite_filters = {
+            "show_pure_blanc": "hide_pure_blanc",
+            "hide_pure_blanc": "show_pure_blanc",
+            "show_fixed_transponder": "hide_fixed_transponder",
+            "hide_fixed_transponder": "show_fixed_transponder",
+        }
+        for key, checkbox in self.asterix_report_type_filters.items():
+            checkbox.setToolTip(
+                "Només s'aplica als registres CAT048; el CAT021 no es veu afectat."
+            )
+            checkbox.toggled.connect(
+                lambda checked, opposite=opposite_filters[key]: (
+                    self._on_target_type_filter_toggled(checked, opposite)
+                )
+            )
+            target_type_layout.addWidget(checkbox)
+        target_type_layout.addStretch(1)
         filters_layout.addWidget(QLabel("Target Identification:"))
         self.asterix_target_identification_filter = QLineEdit()
         self.asterix_target_identification_filter.setPlaceholderText(
@@ -359,6 +377,7 @@ class FlightWindow(QMainWindow):
         self.export_csv_button.clicked.connect(self.export_csv)
         filters_layout.addWidget(self.export_csv_button)
         messages_layout.addLayout(filters_layout)
+        messages_layout.addLayout(target_type_layout)
 
         self.asterix_messages_count = QLabel()
         messages_layout.addWidget(self.asterix_messages_count)
@@ -609,13 +628,24 @@ class FlightWindow(QMainWindow):
             for category, checkbox in self.asterix_category_filters.items()
             if checkbox.isChecked()
         }
+        type_filters = self.asterix_report_type_filters
         return filter_asterix_messages(
             self.asterix_messages,
             categories,
-            self.asterix_report_type_filters["pure_blanc"].isChecked(),
-            self.asterix_report_type_filters["fixed_transponder"].isChecked(),
-            self.asterix_target_identification_filter.text(),
+            show_pure_blanc=type_filters["show_pure_blanc"].isChecked(),
+            show_fixed_transponder=type_filters["show_fixed_transponder"].isChecked(),
+            hide_pure_blanc=type_filters["hide_pure_blanc"].isChecked(),
+            hide_fixed_transponder=type_filters["hide_fixed_transponder"].isChecked(),
+            target_identification=self.asterix_target_identification_filter.text(),
         )
+
+    def _on_target_type_filter_toggled(self, checked: bool, opposite: str) -> None:
+        if checked:
+            opposite_checkbox = self.asterix_report_type_filters[opposite]
+            opposite_checkbox.blockSignals(True)
+            opposite_checkbox.setChecked(False)
+            opposite_checkbox.blockSignals(False)
+        self._refresh_asterix_messages_view()
 
     def export_csv(self) -> None:
         messages = self._filtered_asterix_messages()

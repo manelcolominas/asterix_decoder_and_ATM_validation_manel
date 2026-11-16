@@ -54,85 +54,89 @@ class AsterixMessagesTableModel(QAbstractTableModel):
         return "" if value is None else str(value)
 
 
+def _cat048_target_type(record) -> tuple[bool, bool]:
+    # (is_pure_blanc, is_fixed_transponder) for a CAT048 record.
+    report_descriptor = get_item_values(record, DataItemType.I048_020.value)
+    report_type = report_descriptor.get("TYP") if report_descriptor else None
+    report_origin = report_descriptor.get("RAB") if report_descriptor else None
+    mode_3a_values = get_item_values(record, DataItemType.I048_070.value)
+    mode_3a = mode_3a_values.get("MODE 3A") if mode_3a_values else None
+    is_pure_blanc = is_cat048_aircraft_report(
+        report_type
+    ) and not is_cat048_mode_s_report(report_type)
+    is_fixed_transponder = is_cat048_fixed_transponder_report(
+        report_origin, mode_3a
+    )
+    return is_pure_blanc, is_fixed_transponder
+
+
+def _record_identification(category: CategoryMessage, record) -> str | None:
+    if category is CategoryMessage.CAT021:
+        item_type, field_name = DataItemType.I021_170, "TARGET IDENTIFICATION"
+    elif category is CategoryMessage.CAT048:
+        item_type, field_name = DataItemType.I048_240, "AIRCRAFT IDENTIFICATION"
+    else:
+        return None
+    identification = get_item_values(record, item_type.value)
+    value = identification.get(field_name) if identification is not None else None
+    return value if isinstance(value, str) else None
+
+
 def filter_asterix_messages(
     messages: list[AsterixMessage],
     categories: set[CategoryMessage],
-    include_pure_blanc: bool,
-    include_fixed_transponder: bool,
+    show_pure_blanc: bool = False,
+    show_fixed_transponder: bool = False,
+    hide_pure_blanc: bool = False,
+    hide_fixed_transponder: bool = False,
     target_identification: str = "",
 ) -> list[AsterixMessage]:
-    filter_report_type = include_pure_blanc or include_fixed_transponder
+    # Category filter: keeps whole messages of the selected categories (all
+    # when none is selected). The target type filters only apply to CAT048
+    # records: "show" keeps only the selected types (OR between them) and
+    # "hide" drops them; CAT021 records are never affected by them.
+    show_types = show_pure_blanc or show_fixed_transponder
+    hide_types = hide_pure_blanc or hide_fixed_transponder
+    filter_target_type = show_types or hide_types
     target_identification = target_identification.strip().casefold()
     filter_target_identification = bool(target_identification)
+    filter_records = filter_target_type or filter_target_identification
     filtered_messages = []
 
     for message in messages:
         if categories and message.category not in categories:
             continue
 
-        records = message.records
-        if filter_report_type or filter_target_identification:
-            if filter_report_type and message.category is not CategoryMessage.CAT048:
-                continue
+        if not filter_records:
+            filtered_messages.append(message)
+            continue
 
-            records = []
-            for record in message.records:
-                if filter_target_identification:
-                    if message.category is CategoryMessage.CAT021:
-                        item_type = DataItemType.I021_170
-                        field_name = "TARGET IDENTIFICATION"
-                    elif message.category is CategoryMessage.CAT048:
-                        item_type = DataItemType.I048_240
-                        field_name = "AIRCRAFT IDENTIFICATION"
-                    else:
-                        continue
+        type_applies = (
+            filter_target_type and message.category is CategoryMessage.CAT048
+        )
+        records = []
+        for record in message.records:
+            if filter_target_identification:
+                value = _record_identification(message.category, record)
+                if value is None or target_identification not in value.casefold():
+                    continue
 
-                    identification = get_item_values(
-                        record, item_type.value
-                    )
-                    value = (
-                        identification.get(field_name)
-                        if identification is not None
-                        else None
-                    )
-                    if (
-                        not isinstance(value, str)
-                        or target_identification not in value.casefold()
-                    ):
-                        continue
+            if type_applies:
+                is_pure_blanc, is_fixed_transponder = _cat048_target_type(record)
+                if show_types and not (
+                    (show_pure_blanc and is_pure_blanc)
+                    or (show_fixed_transponder and is_fixed_transponder)
+                ):
+                    continue
+                if (hide_pure_blanc and is_pure_blanc) or (
+                    hide_fixed_transponder and is_fixed_transponder
+                ):
+                    continue
+            records.append(record)
 
-                if filter_report_type:
-                    report_descriptor = get_item_values(
-                        record, DataItemType.I048_020.value
-                    )
-                    if report_descriptor is None:
-                        continue
-
-                    report_type = report_descriptor.get("TYP")
-                    report_origin = report_descriptor.get("RAB")
-                    is_pure_blanc = is_cat048_aircraft_report(
-                        report_type
-                    ) and not is_cat048_mode_s_report(report_type)
-                    mode_3a_values = get_item_values(
-                        record, DataItemType.I048_070.value
-                    )
-                    is_fixed_transponder = is_cat048_fixed_transponder_report(
-                        report_origin,
-                        mode_3a_values.get("MODE 3A")
-                        if mode_3a_values is not None
-                        else None,
-                    )
-                    if not (
-                        (include_pure_blanc and is_pure_blanc)
-                        or (
-                            include_fixed_transponder
-                            and is_fixed_transponder
-                        )
-                    ):
-                        continue
-                records.append(record)
-
-        if records or not (filter_report_type or filter_target_identification):
+        if len(records) == len(message.records):
+            filtered_messages.append(message)
+        elif records:
             filtered_messages.append(
                 AsterixMessage(message.category, message.length, records)
             )
