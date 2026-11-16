@@ -48,7 +48,8 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 and (
                     not is_cat048_mode_s_report(report_descriptor.get("TYP"))
                     or is_cat048_fixed_transponder_report(
-                        report_descriptor.get("RAB")
+                        report_descriptor.get("RAB"),
+                        item_values.get("I048/070", {}).get("MODE 3A"),
                     )
                 )
             ):
