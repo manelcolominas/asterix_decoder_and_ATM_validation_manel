@@ -6,7 +6,6 @@ import json
 import marshal
 import math
 import os
-import pickle
 from pathlib import Path
 
 from enum import Enum, IntEnum
@@ -192,11 +191,6 @@ class DataItemSubfield:
 
 
 class DataItemTypeSpec:
-    # For COMPOUND items whose subfields all have a fixed length, use
-    # subfield_lengths. When some subfield has a variable length, use
-    # subfield_formats instead: one (field_type, size) pair per subfield, where
-    # size is the length for FIXED, the repetition size for REPETITIVE and None
-    # for EXTENDED.
     def __init__(self, field_type: DataFieldType, length: int | None = None, repetition_size: int | None = None, subfield_lengths: tuple[int, ...] = (), max_octets: int | None = None, subfield_formats: tuple[tuple[DataFieldType, int | None], ...] | None = None):
         self.field_type = field_type
         self.length = length
@@ -252,18 +246,11 @@ ITEM_SPECS = {
     DataItemType.I021_146: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_148: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     # Trajectory Intent: #1 TIS (extended 1+), #2 TID (repetitive 1 + N*15)
-    DataItemType.I021_110: DataItemTypeSpec(
-        field_type=DataFieldType.COMPOUND,
-        subfield_formats=(
-            (DataFieldType.EXTENDED, None),
-            (DataFieldType.REPETITIVE, 15),
-        ),
-    ),
+    DataItemType.I021_110: DataItemTypeSpec(field_type=DataFieldType.COMPOUND,subfield_formats=((DataFieldType.EXTENDED, None),(DataFieldType.REPETITIVE, 15))),
     DataItemType.I021_016: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
 
     DataItemType.I021_008: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
-    # At most 2 octets: CAT021 v2.1 §5.2.40 says the LSB of the first extension
-    # is not an FX bit (bits 4/1 are L+W), so FX must not be followed there.
+    # At most 2 octets
     DataItemType.I021_271: DataItemTypeSpec(field_type=DataFieldType.EXTENDED, max_octets=2),
     DataItemType.I021_132: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I021_250: DataItemTypeSpec(field_type=DataFieldType.REPETITIVE, repetition_size=8),
@@ -301,13 +288,7 @@ ITEM_SPECS = {
     DataItemType.I048_100: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
     DataItemType.I048_110: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     # Radial Doppler Speed: #1 CAL (fixed 2), #2 RDS (repetitive 1 + N*6)
-    DataItemType.I048_120: DataItemTypeSpec(
-        field_type=DataFieldType.COMPOUND,
-        subfield_formats=(
-            (DataFieldType.FIXED, 2),
-            (DataFieldType.REPETITIVE, 6),
-        ),
-    ),
+    DataItemType.I048_120: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_formats=((DataFieldType.FIXED, 2),(DataFieldType.REPETITIVE, 6))),
     DataItemType.I048_260: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=7),
 
     DataItemType.I048_055: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
@@ -469,41 +450,28 @@ def iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[
         while pending:
             name, content = pending.pop()
             if isinstance(content, dict):
-                pending.extend(
-                    (f"{name}.{nested_name}", nested_content)
-                    for nested_name, nested_content in reversed(tuple(content.items()))
-                )
+                pending.extend((f"{name}.{nested_name}", nested_content) for nested_name, nested_content in reversed(tuple(content.items())))
             else:
                 column = (category, item.item_type, name)
                 yield column, subfield.pos, content
 
 
-# Contents that never expand into nested columns (only dicts do).
 CSV_LEAF_TYPES = frozenset({int, float, str, bool, type(None), list, tuple})
 SUBFIELD_POS_NAME = attrgetter("pos", "name")
 SUBFIELD_CONTENT = attrgetter("content")
 
 
 def csv_content_shape(content: Any) -> Any:
-    # The part of a content that decides its CSV columns: the (nested) keys of
-    # a dict; None for any other value.
     if isinstance(content, dict):
-        return tuple(
-            (name, csv_content_shape(value)) for name, value in content.items()
-        )
+        return tuple((name, csv_content_shape(value)) for name, value in content.items())
     return None
 
 
 def csv_item_signature(category: CategoryMessage, item: DataItem) -> tuple:
-    # Two items with the same signature produce exactly the same CSV columns at
-    # the same positions. Built with attrgetter/map so the per-subfield work
-    # runs in C; the dict shapes are only computed when there is a dict.
     content = item.content
     signature = (category, item.item_type, tuple(map(SUBFIELD_POS_NAME, content)))
     if not CSV_LEAF_TYPES.issuperset(map(type, map(SUBFIELD_CONTENT, content))):
-        signature += (
-            tuple(csv_content_shape(subfield.content) for subfield in content),
-        )
+        signature += (tuple(csv_content_shape(subfield.content) for subfield in content))
     return signature
 
 
@@ -520,45 +488,63 @@ EP_VAL = {
 CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
     # I048/020 Target Report Descriptor
     (DataItemType.I048_020, "TYP"): {
-        0: "No detection",
-        1: "Single PSR detection",
-        2: "Single SSR detection",
-        3: "SSR + PSR detection",
-        4: "Single ModeS All-Call",
-        5: "Single ModeS Roll-Call",
-        6: "ModeS All-Call + PSR",
-        7: "ModeS Roll-Call + PSR",
-    },
-    (DataItemType.I048_020, "SIM"): {0: "Actual target report", 1: "Simulated target report"},
-    (DataItemType.I048_020, "RDP"): {0: "Report from RDP Chain 1", 1: "Report from RDP Chain 2"},
-    (DataItemType.I048_020, "SPI"): {0: "Absence of SPI", 1: "Special Position Identification"},
+        0: "No detection", 
+        1: "Single PSR detection", 
+        2: "Single SSR detection", 
+        3: "SSR + PSR detection", 
+        4: "Single ModeS All-Call", 
+        5: "Single ModeS Roll-Call", 
+        6: "ModeS All-Call + PSR", 
+        7: "ModeS Roll-Call + PSR"},
+    (DataItemType.I048_020, "SIM"): {
+        0: "Actual target report", 
+        1: "Simulated target report"},
+    (DataItemType.I048_020, "RDP"): {
+        0: "Report from RDP Chain 1",
+        1: "Report from RDP Chain 2"},
+    (DataItemType.I048_020, "SPI"): {
+        0: "Absence of SPI",
+        1: "Special Position Identification"},
     (DataItemType.I048_020, "RAB"): {
         0: "Report from aircraft transponder",
-        1: "Report from field monitor (fixed transponder)",
-    },
-    (DataItemType.I048_020, "TST"): {0: "Real target report", 1: "Test target report"},
-    (DataItemType.I048_020, "ERR"): {0: "No Extended Range", 1: "Extended Range present"},
-    (DataItemType.I048_020, "XPP"): {0: "No X-Pulse present", 1: "X-Pulse present"},
-    (DataItemType.I048_020, "ME"): {0: "No military emergency", 1: "Military emergency"},
-    (DataItemType.I048_020, "MI"): {0: "No military identification", 1: "Military identification"},
+        1: "Report from field monitor (fixed transponder)"},
+    (DataItemType.I048_020, "TST"): {
+        0: "Real target report",
+        1: "Test target report"},
+    (DataItemType.I048_020, "ERR"): {
+        0: "No Extended Range",
+        1: "Extended Range present"},
+    (DataItemType.I048_020, "XPP"): {
+        0: "No X-Pulse present",
+        1: "X-Pulse present"},
+    (DataItemType.I048_020, "ME"): {
+        0: "No military emergency",
+        1: "Military emergency"},
+    (DataItemType.I048_020, "MI"): {
+        0: "No military identification",
+        1: "Military identification"},
     (DataItemType.I048_020, "FOE/FRI"): {
         0: "No Mode 4 interrogation",
         1: "Friendly target",
         2: "Unknown target",
-        3: "No reply",
-    },
+        3: "No reply"},
     (DataItemType.I048_020, "ADSB"): {k: v.format("ADSB") for k, v in EP_VAL.items()},
     (DataItemType.I048_020, "SCN"): {k: v.format("SCN") for k, v in EP_VAL.items()},
     (DataItemType.I048_020, "PAI"): {k: v.format("PAI") for k, v in EP_VAL.items()},
     # I048/070 Mode-3/A Code in Octal Representation
-    (DataItemType.I048_070, "V"): {0: "Code validated", 1: "Code not validated"},
-    (DataItemType.I048_070, "G"): {0: "Default", 1: "Garbled code"},
+    (DataItemType.I048_070, "V"): {
+        0: "Code validated",
+        1: "Code not validated"},
+    (DataItemType.I048_070, "G"): {
+        0: "Default",
+        1: "Garbled code"},
     (DataItemType.I048_070, "L"): {
         0: "Mode-3/A code derived from the reply of the transponder",
-        1: "Mode-3/A code not extracted during the last scan",
-    },
+        1: "Mode-3/A code not extracted during the last scan"},
     # I048/170 Track Status
-    (DataItemType.I048_170, "CNF"): {0: "Confirmed Track", 1: "Tentative Track"},
+    (DataItemType.I048_170, "CNF"): {
+        0: "Confirmed Track",
+        1: "Tentative Track"},
     (DataItemType.I048_170, "RAD"): {
         0: "Combined Track",
         1: "PSR Track",
@@ -636,6 +622,7 @@ def display_value(item_type: DataItemType, subfield_name: str, value: Any) -> An
     labels = CSV_VALUE_LABELS.get((item_type, subfield_name))
     if labels is not None and isinstance(value, int):
         return labels.get(value, value)
+    
     if (item_type, subfield_name) in CSV_TIME_COLUMNS and isinstance(value, (int, float)):
         return format_time_of_day(value)
     return value
@@ -651,17 +638,9 @@ def format_csv_value(value: Any) -> Any:
     return value
 
 
-def common_csv_item_pair(
-    category: CategoryMessage | None,
-    item_type: DataItemType | None,
-) -> tuple[
-    tuple[CategoryMessage, DataItemType],
-    tuple[CategoryMessage, DataItemType],
-] | None:
+def common_csv_item_pair(category: CategoryMessage | None, item_type: DataItemType | None ) -> tuple[tuple[CategoryMessage, DataItemType], tuple[CategoryMessage, DataItemType]] | None:
     for pair in COMMON_CSV_DATA_ITEM_PAIRS:
-        is_common_marker = category is None and any(
-            pair_item_type is item_type for _, pair_item_type in pair
-        )
+        is_common_marker = category is None and any(pair_item_type is item_type for _, pair_item_type in pair)
         if (category, item_type) in pair or is_common_marker:
             return pair
     return None
@@ -670,19 +649,12 @@ def common_csv_item_pair(
 # Items that carry the time of a record, in order of preference, with the
 # subfield holding it. CAT021: time of reception of the position (073).
 RECORD_TIME_ITEMS: dict[CategoryMessage, tuple[tuple[str, str], ...]] = {
-    CategoryMessage.CAT021: (
-        ("I021/073", "TIME OF MESSAGE RECEPTION"),
-    ),
-    CategoryMessage.CAT048: (
-        ("I048/140", "ABSOLUTE TIMESTAMPING"),
-    ),
+    CategoryMessage.CAT021: (("I021/073", "TIME OF MESSAGE RECEPTION"),),
+    CategoryMessage.CAT048: (("I048/140", "ABSOLUTE TIMESTAMPING"),),
 }
 
 
-def record_time_seconds(
-    category: CategoryMessage, item_values: dict[str, dict[str, Any]]
-) -> float | None:
-    # item_values: {item type value: {subfield name: content}} of one record.
+def record_time_seconds(category: CategoryMessage, item_values: dict[str, dict[str, Any]]) -> float | None:
     for item_type, subfield_name in RECORD_TIME_ITEMS.get(category, ()):
         value = item_values.get(item_type, {}).get(subfield_name)
         if isinstance(value, (int, float)):
@@ -692,21 +664,14 @@ def record_time_seconds(
 
 def message_time_seconds(message: AsterixMessage) -> float | None:
     for record in message.records:
-        item_values = {
-            field.item.item_type.value: {
-                subfield.name: subfield.content for subfield in field.item.content
-            }
-            for field in record.fields
-        }
+        item_values = { field.item.item_type.value: {subfield.name: subfield.content for subfield in field.item.content} for field in record.fields }
         value = record_time_seconds(message.category, item_values)
         if value is not None:
             return value
     return None
 
 
-def get_asterix_csv_columns(
-    asterix_messages: list[AsterixMessage],
-) -> list[CsvColumn]:
+def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvColumn]:
     data_item_order = {
         item_type: index
         for index, item_type in enumerate(
@@ -739,10 +704,6 @@ def get_asterix_csv_columns(
     }
     column_positions: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
     column_discovery_order: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
-    # Most items repeat the same structure millions of times. An item with an
-    # already seen signature only yields columns that are already known, at the
-    # same positions, so skipping it changes neither the columns nor their
-    # discovery order.
     seen_signatures: set[tuple] = set()
     for message in asterix_messages:
         category = message.category
@@ -758,71 +719,35 @@ def get_asterix_csv_columns(
                         column_discovery_order[column] = len(column_discovery_order)
                     column_positions[column] = min(position, column_positions.get(column, position))
 
-    normalized_column_positions: dict[
-        tuple[CategoryMessage | None, DataItemType | None, str], int
-    ] = {}
-    normalized_column_discovery_order: dict[
-        tuple[CategoryMessage | None, DataItemType | None, str], int
-    ] = {}
+    normalized_column_positions: dict[ tuple[CategoryMessage | None, DataItemType | None, str], int] = {}
+    normalized_column_discovery_order: dict[tuple[CategoryMessage | None, DataItemType | None, str], int] = {}
     for column, position in column_positions.items():
         category, item_type, subfield_name = column
         item_pair = common_csv_item_pair(category, item_type)
-        if item_pair is not None and all(
-            (pair_category, pair_item_type, subfield_name) in column_positions
-            for pair_category, pair_item_type in item_pair
-        ):
+        if item_pair is not None and all((pair_category, pair_item_type, subfield_name) in column_positions for pair_category, pair_item_type in item_pair):
             column = (None, item_pair[0][1], subfield_name)
-        normalized_column_positions[column] = min(
-            position, normalized_column_positions.get(column, position)
-        )
-        normalized_column_discovery_order.setdefault(
-            column, column_discovery_order[
-                (category, item_type, subfield_name)
-            ]
-        )
+        normalized_column_positions[column] = min(position, normalized_column_positions.get(column, position))
+        normalized_column_discovery_order.setdefault(column, column_discovery_order[(category, item_type, subfield_name)])
 
-    return sorted(
-        normalized_column_positions,
-        key=lambda column: (
-            0
-            if column[0] is CategoryMessage.CAT021
-            or (column[0] is None and column[1] is not None)
-            else 1,
-            data_item_order[column[1]],
-            normalized_column_positions[column],
-            normalized_column_discovery_order[column],
-        ),
-    ) + list(WGS84_CSV_COLUMNS)
+    return sorted(normalized_column_positions,key=lambda column: (0 if column[0] is CategoryMessage.CAT021 or (column[0] is None and column[1] is not None) else 1, data_item_order[column[1]], normalized_column_positions[column], normalized_column_discovery_order[column])) + list(WGS84_CSV_COLUMNS)
 
 
-def get_asterix_csv_header_rows(
-    columns: list[CsvColumn],
-) -> list[list[str]]:
+def get_asterix_csv_header_rows(columns: list[CsvColumn]) -> list[list[str]]:
     category_headers = []
     item_type_headers = []
     for category, item_type, _ in columns:
         if category is not None:
             category_headers.append(category.name)
-            item_type_headers.append(
-                item_type.value if item_type is not None else ""
-            )
+            item_type_headers.append(item_type.value if item_type is not None else "")
         elif item_type is None:
             category_headers.append("WGS84")
             item_type_headers.append("")
         else:
             item_pair = common_csv_item_pair(None, item_type)
             assert item_pair is not None
-            category_headers.append(
-                "/".join(pair_category.name for pair_category, _ in item_pair)
-            )
-            item_type_headers.append(
-                " / ".join(pair_item_type.value for _, pair_item_type in item_pair)
-            )
-    return [
-        category_headers,
-        item_type_headers,
-        [subfield_name for _, _, subfield_name in columns],
-    ]
+            category_headers.append("/".join(pair_category.name for pair_category, _ in item_pair))
+            item_type_headers.append(" / ".join(pair_item_type.value for _, pair_item_type in item_pair))
+    return [category_headers, item_type_headers, [subfield_name for _, _, subfield_name in columns]]
 
 
 def wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
@@ -830,21 +755,18 @@ def wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
     for record in message.records:
         latitude = longitude = height_ft = None
         if message.category is CategoryMessage.CAT021:
-            position_values = get_item_values(
-                record, DataItemType.I021_131.value
-            )
+            position_values = get_item_values(record, DataItemType.I021_131.value)
             if position_values is not None:
                 latitude = position_values.get("LATITUDE")
                 longitude = position_values.get("LONGITUDE")
 
-            altitude_values = get_item_values(
-                record, DataItemType.I021_145.value
-            )
+            altitude_values = get_item_values(record, DataItemType.I021_145.value)
             flight_level = (
                 altitude_values.get("FLIGHT LEVEL")
                 if altitude_values is not None
                 else None
             )
+
             if isinstance(flight_level, (int, float)):
                 height_ft = flight_level * 100
         elif message.category is CategoryMessage.CAT048:
@@ -877,10 +799,7 @@ def wgs84_csv_values(message: AsterixMessage) -> dict[str, list[Any]]:
     return values
 
 
-def format_asterix_csv_row(
-    message: AsterixMessage,
-    columns: list[CsvColumn],
-) -> list[Any]:
+def format_asterix_csv_row(message: AsterixMessage, columns: list[CsvColumn]) -> list[Any]:
     values: dict[tuple[CategoryMessage, DataItemType, str], list[Any]] = {}
     for column, _, value in iter_csv_values(message):
         values.setdefault(column, []).append(value)
@@ -937,12 +856,7 @@ def format_asterix_csv_row(
     return row
 
 
-def export_asterix_messages_csv(
-    asterix_messages: list[AsterixMessage],
-    csv_path: Path,
-    columns: list[CsvColumn] | None = None,
-) -> None:
-    # The messages come from run_pipeline, which already removed the GBS=1 records.
+def export_asterix_messages_csv(asterix_messages: list[AsterixMessage], csv_path: Path, columns: list[CsvColumn] | None = None) -> None:
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
@@ -958,9 +872,6 @@ def read_asterix_messages_bytes(binary_file_path: Path) -> bytes:
 
 
 def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
-    # Decoding allocates millions of long-lived, acyclic objects. The cyclic GC
-    # would repeatedly re-scan them without freeing anything, so pause it here
-    # and restore the caller's previous state afterwards.
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
@@ -976,9 +887,6 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     try:
         messages: list[AsterixMessage] = []
         aircraft_in_region: set[str] = set()
-        # The workers already dropped the records whose fate does not depend
-        # on the region state (prefilter_region_messages); here the rest are
-        # applied in file order.
         category_by_value = CATEGORY_BY_VALUE
         for _, prefiltered, build_record in iter_region_chunks(data):
             for category_value, length, entries in prefiltered:
@@ -1002,10 +910,6 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
 
 
 def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[bytes]:
-    # Splits the file into contiguous chunks of roughly chunk_size bytes, always
-    # cut at message boundaries. Sending a few big bytes objects to the workers is
-    # much cheaper than pickling one bytes object per message.
-
     data_len = len(data)
     chunk_start = 0
     offset = 0
@@ -1044,21 +948,13 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             end = offset + length
             category = chunk[offset]
             if category in CATEGORY_VALUES:
-                try:
-                    message = decode_asterix_message(chunk, offset, end)
-                    # A message left without records (its first record was
-                    # discarded) carries no data: drop it.
-                    if message.records:
-                        messages.append(message)
-                except IndexError:
-                    # A wrong item length made the decoder read past the end
-                    # of the chunk: skip this message and keep going.
-                    pass
-                except ValueError:
-                    # An FRN or subfield without a definition: the length of
-                    # the item is unknown, so the rest of the message cannot be
-                    # read. Skip this message and keep going.
-                    pass
+                # None: an FRN or subfield without a definition, so the rest of
+                # the message cannot be read and it is skipped. A message left
+                # without records (its first record was discarded) carries no
+                # data either: drop it.
+                message = decode_asterix_message(chunk, offset, end)
+                if message is not None and message.records:
+                    messages.append(message)
             offset = end
         return messages
     finally:
@@ -1066,37 +962,22 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             gc.enable()
 
 
-# Region decision of one record (see classify_region_record). Only INSIDE,
-# OUTSIDE and NO_POSITION depend on / change the region state.
-REGION_GROUND = 0        # CAT021 GBS=1: discarded, region state unchanged
-REGION_ALWAYS_KEPT = 1   # CAT048 without position (e.g. track end): kept, unchanged
-REGION_INSIDE = 2        # position inside the region: kept, aircraft enters it
-REGION_OUTSIDE = 3       # position outside the region: discarded, aircraft leaves it
-REGION_NO_POSITION = 4   # no position: kept only if its aircraft is in the region
+REGION_GROUND = 0
+REGION_ALWAYS_KEPT = 1
+REGION_INSIDE = 2
+REGION_OUTSIDE = 3
+REGION_NO_POSITION = 4
 
 
-def classify_region_record(
-    category: CategoryMessage, record: DataRecord
-) -> tuple[int, str | None]:
-    # Part of the region filter that only looks at the record itself, so it can
-    # run in the decoding workers. Returns (decision, aircraft_id).
+def classify_region_record(category: CategoryMessage, record: DataRecord) -> tuple[int, str | None]:
     if is_cat021_ground_record(category, record):
         return REGION_GROUND, None
 
-    identity_types = (
-        CAT021_REGION_IDENTITY_ITEMS
-        if category == CategoryMessage.CAT021
-        else CAT048_REGION_IDENTITY_ITEMS
-    )
-    identity_items = {
-        field.item.item_type: field.item
-        for field in record.fields
-        if field.item.item_type in identity_types
-    }
+    identity_types = (CAT021_REGION_IDENTITY_ITEMS if category == CategoryMessage.CAT021 else CAT048_REGION_IDENTITY_ITEMS)
+    identity_items = {field.item.item_type: field.item for field in record.fields if field.item.item_type in identity_types}
 
     aircraft_id = region_aircraft_id(category, identity_items)
 
-    # WGS-84 position of this record, if it has one.
     coordinates = None
     if category == CategoryMessage.CAT021:
         position = identity_items.get(DataItemType.I021_131)
@@ -1104,22 +985,14 @@ def classify_region_record(
             values = {field.name: field.content for field in position.content}
             latitude = values.get("LATITUDE")
             longitude = values.get("LONGITUDE")
-            if isinstance(latitude, (int, float)) and isinstance(
-                longitude, (int, float)
-            ):
+            if isinstance(latitude, (int, float)) and isinstance(longitude, (int, float)):
                 coordinates = (latitude, longitude)
+
     elif category == CategoryMessage.CAT048:
         coordinates = cat048_position(identity_items)
 
     if coordinates is None:
-        # CAT048 records without I048/040 (all TYP = 0, track-end messages
-        # with TRE = 1) cannot be located, so they are always kept, whatever
-        # the report type. Any CAT048 report type is kept if it is inside.
-        decision = (
-            REGION_ALWAYS_KEPT
-            if category == CategoryMessage.CAT048
-            else REGION_NO_POSITION
-        )
+        decision = (REGION_ALWAYS_KEPT if category == CategoryMessage.CAT048 else REGION_NO_POSITION)
     elif is_inside_region(*coordinates):
         decision = REGION_INSIDE
     else:
@@ -1127,16 +1000,7 @@ def classify_region_record(
     return decision, aircraft_id
 
 
-def apply_region_decision(
-    decision: int, aircraft_id: str | None, aircraft_in_region: set[str]
-) -> bool:
-    # Part of the region filter that depends on the previous records: updates
-    # aircraft_in_region and says whether the record is kept. Records must be
-    # applied in file order.
-    # A record with a position is kept only if that position is inside the
-    # region (records outside it must not reach the CSV). A record without a
-    # position is kept if its aircraft was inside the region at its last known
-    # position.
+def apply_region_decision(decision: int, aircraft_id: str | None, aircraft_in_region: set[str]) -> bool:
     if decision == REGION_INSIDE:
         if aircraft_id is not None:
             aircraft_in_region.add(aircraft_id)
@@ -1150,44 +1014,25 @@ def apply_region_decision(
     return decision == REGION_ALWAYS_KEPT
 
 
-def is_cat021_ground_record(
-    category: CategoryMessage, record: DataRecord
-) -> bool:
+def is_cat021_ground_record(category: CategoryMessage, record: DataRecord) -> bool:
     if category is not CategoryMessage.CAT021:
         return False
-
-    return any(
-        field.item.item_type is DataItemType.I021_040
-        and any(
-            subfield.name == "GBS" and subfield.content == 1
-            for subfield in field.item.content
-        )
-        for field in record.fields
-    )
+    return any(field.item.item_type is DataItemType.I021_040 and any(subfield.name == "GBS" and subfield.content == 1 for subfield in field.item.content) for field in record.fields)
 
 
-def filter_messages_on_ground(
-    messages: list[AsterixMessage],
-) -> list[AsterixMessage]:
+def filter_messages_on_ground(messages: list[AsterixMessage]) -> list[AsterixMessage]:
     filtered_messages: list[AsterixMessage] = []
 
     for message in messages:
-        records = [
-            record
-            for record in message.records
-            if not is_cat021_ground_record(message.category, record)
-        ]
+        records = [record for record in message.records if not is_cat021_ground_record(message.category, record)]
         if len(records) == len(message.records):
             filtered_messages.append(message)
         elif records:
-            filtered_messages.append(
-                AsterixMessage(message.category, message.length, records)
-            )
+            filtered_messages.append(AsterixMessage(message.category, message.length, records))
 
     return filtered_messages
 
 
-# Below this size, starting the worker processes costs more than it saves.
 PARALLEL_MIN_BYTES = 2 << 20
 
 
@@ -1197,11 +1042,6 @@ def chunk_size_for(data_len: int) -> int:
     return max(1 << 18, min(4 << 20, data_len // (workers * 4)))
 
 
-# Decoded messages are sent from the workers to the main process as nested
-# tuples of plain values (str/int/float/list/dict...) serialised with marshal,
-# and rebuilt into the real objects in the main process. Pickling the objects
-# directly calls __reduce__ in Python for every one of the millions of objects
-# and was several times slower than the decoding itself.
 CATEGORY_BY_VALUE = {category.value: category for category in CategoryMessage}
 ITEM_TYPE_BY_VALUE = {item_type.value: item_type for item_type in DataItemType}
 FIELD_TYPE_BY_VALUE = {field_type.value: field_type for field_type in DataFieldType}
@@ -1263,27 +1103,22 @@ def rebuild_messages(encoded: list[tuple]) -> list[AsterixMessage]:
     ]
 
 
-def decode_message_chunk_for_transfer(chunk: bytes) -> tuple[bytes, bytes]:
+def decode_message_chunk_for_transfer(chunk: bytes) -> bytes:
     # Runs in the worker processes.
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
         messages = decode_message_chunk(chunk)
-        try:
-            return b"M", marshal.dumps(encode_messages(messages))
-        except ValueError:
-            # Some content is not marshal-able: fall back to pickling the objects.
-            return b"P", pickle.dumps(messages, protocol=pickle.HIGHEST_PROTOCOL)
+        # Every subfield content is an int, float, str, None or a dict of
+        # those, so it is always marshal-able.
+        return marshal.dumps(encode_messages(messages))
     finally:
         if gc_was_enabled:
             gc.enable()
 
 
-def load_message_chunk_from_transfer(payload: tuple[bytes, bytes]) -> list[AsterixMessage]:
-    kind, blob = payload
-    if kind == b"P":
-        return pickle.loads(blob)
-    return rebuild_messages(marshal.loads(blob))
+def load_message_chunk_from_transfer(payload: bytes) -> list[AsterixMessage]:
+    return rebuild_messages(marshal.loads(payload))
 
 
 def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
@@ -1294,27 +1129,10 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
         return
 
     with ProcessPoolExecutor() as executor:
-        payloads = executor.map(
-            decode_message_chunk_for_transfer,
-            iter_asterix_chunks(data, chunk_size_for(len(data))),
-        )
+        payloads = executor.map(decode_message_chunk_for_transfer, iter_asterix_chunks(data, chunk_size_for(len(data))))
         for payload in payloads:
             yield load_message_chunk_from_transfer(payload)
 
-
-# Region filter split between the workers and the main process. Only ~13 % of
-# the records survive the region filter, so dropping the others in the workers
-# avoids sending and rebuilding most of the decoded objects. A prefiltered
-# chunk is a list of (category value, message length, entries), one per message
-# that still has entries, with one (decision, aircraft_id, record) entry per
-# record whose fate depends on the region state (in file order):
-# - REGION_INSIDE: the record, to keep it and mark its aircraft as inside.
-# - REGION_OUTSIDE: record None; only its aircraft_id matters, to mark the
-#   aircraft as outside (the record itself is always discarded).
-# - REGION_NO_POSITION: the record, kept if its aircraft is inside by then.
-# - REGION_ALWAYS_KEPT: the record (CAT048 without position), always kept.
-# Ground records, and outside or position-less records without
-# an aircraft_id, never change the state nor reach the result: they are dropped.
 
 def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
     prefiltered = []
@@ -1336,37 +1154,15 @@ def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
     return prefiltered
 
 
-def decode_region_chunk_for_transfer(chunk: bytes) -> tuple[int, bytes, bytes]:
-    # Runs in the worker processes. Returns (decoded message count, kind, blob).
+def decode_region_chunk_for_transfer(chunk: bytes) -> tuple[int, bytes]:
+    # Runs in the worker processes. Returns (decoded message count, blob).
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
         messages = decode_message_chunk(chunk)
         prefiltered = prefilter_region_messages(messages)
-        try:
-            encoded = [
-                (
-                    category_value,
-                    length,
-                    [
-                        (
-                            decision,
-                            aircraft_id,
-                            None if record is None else encode_record(record),
-                        )
-                        for decision, aircraft_id, record in entries
-                    ],
-                )
-                for category_value, length, entries in prefiltered
-            ]
-            return len(messages), b"M", marshal.dumps(encoded)
-        except ValueError:
-            # Some content is not marshal-able: fall back to pickling the objects.
-            return (
-                len(messages),
-                b"P",
-                pickle.dumps(prefiltered, protocol=pickle.HIGHEST_PROTOCOL),
-            )
+        encoded = [(category_value, length, [(decision, aircraft_id, None if record is None else encode_record(record)) for decision, aircraft_id, record in entries]) for category_value, length, entries in prefiltered ]
+        return len(messages), marshal.dumps(encoded)
     finally:
         if gc_was_enabled:
             gc.enable()
@@ -1377,9 +1173,6 @@ def keep_record(record: DataRecord) -> DataRecord:
 
 
 def iter_region_chunks(data: bytes) -> Iterator[tuple[int, list[tuple], Any]]:
-    # Yields (decoded message count, prefiltered chunk, build_record) for each
-    # chunk, in file order. build_record turns an entry's record into the
-    # DataRecord (it is only called for the records that are kept).
     if len(data) < PARALLEL_MIN_BYTES:
         for chunk in iter_asterix_chunks(data):
             messages = decode_message_chunk(chunk)
@@ -1387,15 +1180,9 @@ def iter_region_chunks(data: bytes) -> Iterator[tuple[int, list[tuple], Any]]:
         return
 
     with ProcessPoolExecutor() as executor:
-        payloads = executor.map(
-            decode_region_chunk_for_transfer,
-            iter_asterix_chunks(data, chunk_size_for(len(data))),
-        )
-        for message_count, kind, blob in payloads:
-            if kind == b"P":
-                yield message_count, pickle.loads(blob), keep_record
-            else:
-                yield message_count, marshal.loads(blob), rebuild_record
+        payloads = executor.map(decode_region_chunk_for_transfer, iter_asterix_chunks(data, chunk_size_for(len(data))))
+        for message_count, blob in payloads:
+            yield message_count, marshal.loads(blob), rebuild_record
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
@@ -1408,19 +1195,18 @@ CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
 MIN_MESSAGE_LENGTH = 3
 
 
-def decode_asterix_message(
-    data: bytes,
-    start: int = 0,
-    end: int | None = None,
-) -> AsterixMessage:
-    # Decodes the message that starts at data[start]. Working with offsets into
-    # the original buffer avoids copying every message and its payload.
+def decode_asterix_message(data: bytes, start: int = 0, end: int | None = None) -> AsterixMessage | None:
+    if start + MIN_MESSAGE_LENGTH > len(data) or data[start] not in CATEGORY_VALUES:
+        return None
     length = (data[start + 1] << 8) | data[start + 2]
     if end is None:
         end = start + length
+    end = min(end, len(data))
 
-    category = CategoryMessage(data[start])
+    category = CATEGORY_BY_VALUE[data[start]]
     records = decode_records_message(category, data, start + 3, end)
+    if records is None:
+        return None
 
     return AsterixMessage(category, length, records)
 
@@ -1440,23 +1226,15 @@ def get_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], ...]:
     return table
 
 
-def undefined_frn_end(data: bytes, offset: int, param: tuple[CategoryMessage, int]) -> int:
-    category, frn = param
-    raise ValueError(
-        f"{category.name}: l'FRN {frn} no té cap definició a FRN_MAPS/ITEM_SPECS; "
-        "no es pot saber la longitud del camp ni descodificar la resta del registre"
-    )
+INVALID_ITEM_END = -1
+
+
+def undefined_frn_end(data: bytes, offset: int, end: int, param: tuple[CategoryMessage, int]) -> int:
+    # The FRN has no definition in FRN_MAPS/ITEM_SPECS: its length is unknown.
+    return INVALID_ITEM_END
 
 
 def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], ...]:
-    # table[k][octet] is the tuple of field entries announced by the k-th FSPEC
-    # octet when it has that value, in FRN order. Each entry is
-    #   (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
-    # - fixed_length is set for FIXED items; otherwise end_fn(data, offset, end_param)
-    #   returns where the item ends.
-    # - decode_fn is None for items we skip, so they are never sliced nor decoded.
-    # An FRN without a definition maps to an entry whose end_fn raises a
-    # ValueError naming the category and the FRN (see undefined_frn_end).
     frn_map = FRN_MAPS.get(category, {})
     item_decoders = ITEM_DECODERS.get(category, {})
 
@@ -1480,10 +1258,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
         elif field_type is DataFieldType.COMPOUND:
             if spec.subfield_formats is not None:
                 end_fn = compound_variable_item_end
-                end_param = (
-                    item_type,
-                    compound_subfield_end_fns(spec.subfield_formats),
-                )
+                end_param = (item_type, compound_subfield_end_fns(spec.subfield_formats))
             else:
                 end_fn = compound_item_end
                 end_param = (item_type, compound_octet_tables(spec.subfield_lengths))
@@ -1518,13 +1293,11 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
     return tuple(table)
 
 
-def decode_records_message(
-    category: CategoryMessage,
-    data: bytes,
-    offset: int = 0,
-    end: int | None = None,
-) -> list[DataRecord]:
-    if end is None:
+def decode_records_message(category: CategoryMessage, data: bytes, offset: int = 0, end: int | None = None) -> list[DataRecord] | None:
+    # Returns the records of the message, or None when an item has an unknown
+    # length (the rest of the message cannot be read). A record cut short by
+    # the end of the message is dropped, keeping the previous ones.
+    if end is None or end > len(data):
         end = len(data)
 
     records: list[DataRecord] = []
@@ -1538,6 +1311,9 @@ def decode_records_message(
         present: tuple = ()
         k = 0
         while True:
+            if offset >= end:
+                # FSPEC cut short by the end of the message.
+                return records
             fspec_octet = data[offset]
             offset += 1
             fspec += fspec_bits[fspec_octet]
@@ -1546,11 +1322,7 @@ def decode_records_message(
             elif fspec_octet & 0xFE:
                 # Presence bits beyond the UAP: the length of those items is
                 # unknown, so the record cannot be read.
-                raise ValueError(
-                    f"{category.name}: l'octet {k + 1} de l'FSPEC indica "
-                    f"FRN més enllà de l'UAP (FRN > {dispatch_len * 7}); "
-                    "no es pot descodificar la resta del registre"
-                )
+                return None
             k += 1
             if not fspec_octet & 1:
                 break
@@ -1561,33 +1333,35 @@ def decode_records_message(
             if fixed_length is not None:
                 item_end = offset + fixed_length
             else:
-                item_end = end_fn(data, offset, end_param)
+                item_end = end_fn(data, offset, end, end_param)
+                if item_end == INVALID_ITEM_END:
+                    return None
+            if item_end > end:
+                # The item goes past the end of the message: record truncated.
+                return records
             # Items without a decoder (not asked) are skipped.
             if decode_fn is not None:
                 append_field(DataField(decode_fn(data[offset:item_end]), field_type))
             offset = item_end
-        if offset > end:
-            # Some item length does not match the data: the record and the
-            # rest of the message are discarded.
-            break
         records.append(DataRecord(fspec, fields))
 
     return records
 
 
-# Variable-length items: each function returns the offset where the item that
-# starts at data[offset] ends.
-
-def extended_item_end(data: bytes, offset: int, max_octets: int | None) -> int:
+def extended_item_end(data: bytes, offset: int, end: int, max_octets: int | None) -> int:
     limit = offset + max_octets if max_octets else -1
-    while True:
+    while offset < end:
         octet = data[offset]
         offset += 1
         if not octet & 1 or offset == limit:
             return offset
+    # The FX chain goes past the end of the message.
+    return end + 1
 
 
-def repetitive_item_end(data: bytes, offset: int, repetition_size: int) -> int:
+def repetitive_item_end(data: bytes, offset: int, end: int, repetition_size: int) -> int:
+    if offset >= end:
+        return end + 1
     return offset + 1 + data[offset] * repetition_size
 
 
@@ -1595,9 +1369,6 @@ UNDEFINED_SUBFIELD = -1
 
 
 def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
-    # tables[k][octet] = total length of the subfields flagged by the k-th
-    # primary-subfield octet, or UNDEFINED_SUBFIELD when that octet flags a
-    # subfield without a known length (the item length cannot be known).
     tables = []
     for k in range((len(subfield_lengths) + 6) // 7):
         lengths = subfield_lengths[k * 7:k * 7 + 7]
@@ -1612,47 +1383,39 @@ def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int,
     return tuple(tables)
 
 
-def compound_item_end(
-    data: bytes,
-    offset: int,
-    param: tuple[DataItemType, tuple[tuple[int, ...], ...]],
-) -> int:
-    item_type, octet_tables = param
+def compound_item_end(data: bytes, offset: int, end: int, param: tuple[DataItemType, tuple[tuple[int, ...], ...]]) -> int:
+    _, octet_tables = param
     content_length = 0
     k = 0
-    while True:
+    while offset < end:
         octet = data[offset]
         offset += 1
         # Octets past the defined ones may only carry the FX bit.
-        length = octet_tables[k][octet] if k < len(octet_tables) else (
-            UNDEFINED_SUBFIELD if octet & 0xFE else 0
-        )
+        length = octet_tables[k][octet] if k < len(octet_tables) else (UNDEFINED_SUBFIELD if octet & 0xFE else 0)
         if length == UNDEFINED_SUBFIELD:
-            first = k * 7 + 1
-            raise ValueError(
-                f"{item_type.value}: l'octet {k + 1} del subcamp primari indica "
-                f"subcamps sense definició (#{first}-#{first + 6}); "
-                "no es pot saber la longitud de l'item"
-            )
+            # The primary subfield announces subfields without a definition:
+            # the length of the item is unknown.
+            return INVALID_ITEM_END
         content_length += length
         k += 1
         if not octet & 1:
             return offset + content_length
+    # The primary subfield goes past the end of the message.
+    return end + 1
 
 
-def length_indicated_item_end(data: bytes, offset: int, param: None) -> int:
+def length_indicated_item_end(data: bytes, offset: int, end: int, param: None) -> int:
+    if offset >= end:
+        return end + 1
     length = data[offset]
     if length == 0:
         # LEN includes its own octet, so 0 is invalid: the item length is
         # unknown and every following item would be read from a wrong offset.
-        raise ValueError(
-            "camp amb longitud indicada (REF/SPF) amb LEN=0; no es pot "
-            "saber la longitud del camp ni descodificar la resta del registre"
-        )
+        return INVALID_ITEM_END
     return offset + length
 
 
-def fixed_item_end(data: bytes, offset: int, length: int) -> int:
+def fixed_item_end(data: bytes, offset: int, end: int, length: int) -> int:
     return offset + length
 
 
@@ -1663,26 +1426,17 @@ SUBFIELD_END_FNS = {
 }
 
 
-def compound_subfield_end_fns(
-    subfield_formats: tuple[tuple[DataFieldType, int | None], ...],
-) -> tuple[tuple[Any, int | None], ...]:
-    # One (end_fn, param) pair per subfield; end_fn(data, offset, param) -> end offset.
-    return tuple(
-        (SUBFIELD_END_FNS[field_type], size)
-        for field_type, size in subfield_formats
-    )
+def compound_subfield_end_fns(subfield_formats: tuple[tuple[DataFieldType, int | None], ...]) -> tuple[tuple[Any, int | None], ...]:
+    # One (end_fn, param) pair per subfield; end_fn(data, offset, end, param) -> end offset.
+    return tuple((SUBFIELD_END_FNS[field_type], size) for field_type, size in subfield_formats)
 
 
-def compound_variable_item_end(
-    data: bytes,
-    offset: int,
-    param: tuple[DataItemType, tuple[tuple[Any, int | None], ...]],
-) -> int:
-    # Compound item whose subfields may have variable length: read the primary
-    # subfield (with FX), then walk every present subfield in order.
-    item_type, subfield_end_fns = param
+def compound_variable_item_end(data: bytes, offset: int, end: int, param: tuple[DataItemType, tuple[tuple[Any, int | None], ...]]) -> int:
+    _, subfield_end_fns = param
     present: list[int] = []
     while True:
+        if offset >= end:
+            return end + 1
         octet = data[offset]
         offset += 1
         present += FSPEC_BITS[octet]
@@ -1693,20 +1447,17 @@ def compound_variable_item_end(
         if not bit:
             continue
         if index >= len(subfield_end_fns):
-            raise ValueError(
-                f"{item_type.value}: el subcamp #{index + 1} no té cap definició; "
-                "no es pot saber la longitud de l'item"
-            )
+            # Subfield without a definition: the length of the item is unknown.
+            return INVALID_ITEM_END
         end_fn, end_param = subfield_end_fns[index]
-        offset = end_fn(data, offset, end_param)
+        offset = end_fn(data, offset, end, end_param)
+        if offset > end:
+            return offset
     return offset
 
 ######################
 ######################  CAT021
 
-# 6-bit subset of IA-5 (ICAO Annex 10 Vol. IV Table 3-8, reproduced in Doc 9871 Table C-4),
-# indexed by the 6-bit code: 1-26 = A-Z, 32 = SPACE, 48-57 = 0-9.
-# Codes not defined in the table are shown as "?".
 IA5_6BIT_CHARACTERS = (
     "?ABCDEFGHIJKLMNO"
     "PQRSTUVWXYZ?????"
@@ -1723,7 +1474,6 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     """
         Type and characteristics of the data as transmitted by a system.
     """
-
     idx = 0
     octet = data[idx]
     idx += 1
@@ -1765,10 +1515,7 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
             # preserve unknown further extents as raw octet values
             extent_subfields = (("RAW_OCTET", octet),)
 
-        subfields.extend(
-            DataItemSubfield(pos=pos + index, name=name, content=value)
-            for index, (name, value) in enumerate(extent_subfields)
-        )
+        subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
         pos += len(extent_subfields)
         fx = octet & 0b1
         extent_index += 1
@@ -1777,9 +1524,6 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
 
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     value = int.from_bytes(data[0:2], "big")
-
-    # CAT021 v2.1: bits 16-13 are spare (unlike I048/070, there are no V/G/L
-    # bits). Bits 12-1: Mode-3/A code, 4 octal digits.
     mode3a_octal = format(value & 0x0FFF, '04o')
 
     return DataItem(item_type, [DataItemSubfield(pos=0, name="MODE 3A", content=mode3a_octal)])
@@ -1829,27 +1573,20 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     target_identification = characters.rstrip(" ")
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TARGET IDENTIFICATION", content=target_identification)])
 
+
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
-    # `data` is exactly the REF (its first octet is its total length, LEN).
-    # Every read advances `offset`, so if the final offset does not exceed LEN
-    # all the reads stayed inside the REF. If it does, the Items Indicator
-    # announces more content than LEN holds: the REF is inconsistent and is
-    # dropped, but the rest of the record is kept.
-    try:
-        subfields, offset = decode_ref_subfields(data)
-    except IndexError:
-        subfields, offset = [], None
-    if offset is None or offset > len(data):
+    subfields, offset = decode_ref_subfields(data + REF_PADDING)
+    if offset > len(data):
         return DataItem(item_type, [])
     return DataItem(item_type, subfields)
 
 
+# Longer than every REF subfield together (BPS..MES, with one FX octet each).
+REF_PADDING = bytes(64)
+
+
 def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
     subfields = []
-
-    # First octet (data[0]) is LEN, checked by the caller.
-
-    # Second octet: Items Indicator
     items_indicator = data[1]
 
     offset = 2
@@ -2241,8 +1978,9 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
         DataItemSubfield(pos=1, name="SIM", content=(octet >> 4) & 0b1),
         DataItemSubfield(pos=2, name="RDP", content=(octet >> 3) & 0b1),
         DataItemSubfield(pos=3, name="SPI", content=(octet >> 2) & 0b1),
-        DataItemSubfield(pos=4, name="RAB", content=(octet >> 1) & 0b1),
+        DataItemSubfield(pos=4, name="RAB", content=(octet >> 1) & 0b1)
     ]
+
     fx = octet & 0b1
     pos = len(subfields)
 
@@ -2258,15 +1996,17 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
                 ("XPP", (octet >> 5) & 0b1),
                 ("ME", (octet >> 4) & 0b1),
                 ("MI", (octet >> 3) & 0b1),
-                ("FOE/FRI", (octet >> 1) & 0b11),
+                ("FOE/FRI", (octet >> 1) & 0b11)
             )
+
         elif extent_index == 2:
             extent_subfields = (
                 ("ADSB", (octet >> 6) & 0b11),
                 ("SCN", (octet >> 4) & 0b11),
                 ("PAI", (octet >> 2) & 0b11),
-                ("SPARE", (octet >> 1) & 0b1),
+                ("SPARE", (octet >> 1) & 0b1)
             )
+
         else:
             # preserve unknown further extents as raw octet values
             extent_subfields = (("RAW_OCTET", octet),)
@@ -2415,9 +2155,7 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     # Sense el bit d'estat, el valor no és vàlid (None), com a BDS 5,0 i 6,0.
     mcp_fcu_alt_ft = bds_value(mcp_fcu_alt_status, mcp_fcu_alt_raw * 16)
     fms_alt_ft = bds_value(fms_alt_status, fms_alt_raw * 16)
-    baro_pressure_mb = bds_value(
-        baro_pressure_status, 800 + baro_pressure_raw * 0.1
-    )
+    baro_pressure_mb = bds_value(baro_pressure_status, 800 + baro_pressure_raw * 0.1)
 
     target_alt_source_map = {0: "N/D", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
@@ -2608,8 +2346,9 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
         DataItemSubfield(pos=1, name="RAD", content=(octet >> 5) & 0b11),
         DataItemSubfield(pos=2, name="DOU", content=(octet >> 4) & 0b1),
         DataItemSubfield(pos=3, name="MAH", content=(octet >> 3) & 0b1),
-        DataItemSubfield(pos=4, name="CDM", content=(octet >> 1) & 0b11),
+        DataItemSubfield(pos=4, name="CDM", content=(octet >> 1) & 0b11)
     ]
+
     fx = octet & 0b1
     pos = len(subfields)
 
@@ -2634,6 +2373,7 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
             DataItemSubfield(pos=pos + index, name=name, content=value)
             for index, (name, value) in enumerate(extent_subfields)
         )
+
         pos += len(extent_subfields)
         fx = octet & 0b1
         extent_index += 1
@@ -2653,6 +2393,7 @@ def decode_data_item_I048_230(item_type: DataItemType, data: bytes) -> DataItem:
     b1b = value & 0b1111
 
     values = (("COM", com), ("STAT", stat), ("SI", si), ("MSSC", mssc), ("ARC", arc), ("AIC", aic), ("B1A", b1a), ("B1B", b1b))
+
     return DataItem(item_type, [DataItemSubfield(pos=pos, name=name, content=value) for pos, (name, value) in enumerate(values)])
 
 def get_item_values(record: DataRecord, item_type: str) -> dict[str, Any] | None:
@@ -2673,9 +2414,7 @@ def is_cat048_aircraft_report(report_type: object) -> bool:
 CAT048_FIXED_TRANSPONDER_MODE_3A = "7777"
 
 
-def is_cat048_fixed_transponder_report(
-    report_origin: object, mode_3a: object = None
-) -> bool:
+def is_cat048_fixed_transponder_report(report_origin: object, mode_3a: object = None) -> bool:
     # The field monitor (fixed transponder) may come with RAB = 1 in I048/020,
     # but the BCN radar data flags it with RAB = 0 and the reserved Mode 3/A
     # code 7777 (I048/070), so either of the two identifies it.
@@ -2716,11 +2455,13 @@ def radar_bcn_geocentric_frame() -> tuple[float, tuple, tuple]:
         (nu + h) * cos_lat * sin_lon,
         (nu * (1 - WGS84_E2) + h) * sin_lat,
     )
+
     rotation = (
         (-sin_lon, cos_lon, 0.0),
         (-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat),
         (cos_lat * cos_lon, cos_lat * sin_lon, sin_lat),
     )
+
     return earth_radius, translation, rotation
 
 
@@ -2729,9 +2470,7 @@ RADAR_BCN_EARTH_RADIUS, RADAR_BCN_TRANSLATION, RADAR_BCN_ROTATION = (
 )
 
 
-def geocentric_to_geodesic(
-    x: float, y: float, z: float
-) -> tuple[float, float, float]:
+def geocentric_to_geodesic(x: float, y: float, z: float) -> tuple[float, float, float]:
     # GeoUtils.change_geocentric2geodesic: returns (lat rad, lon rad, h m).
     if abs(x) < GEO_ALMOST_ZERO and abs(y) < GEO_ALMOST_ZERO:
         if abs(z) < GEO_ALMOST_ZERO:
@@ -2741,33 +2480,25 @@ def geocentric_to_geodesic(
         return latitude, 0.0, abs(z) - WGS84_B
 
     d_xy = math.sqrt(x * x + y * y)
-    latitude = math.atan(
-        (z / d_xy) / (1 - (WGS84_A * WGS84_E2) / math.sqrt(d_xy * d_xy + z * z))
-    )
+    latitude = math.atan((z / d_xy) / (1 - (WGS84_A * WGS84_E2) / math.sqrt(d_xy * d_xy + z * z)))
+
     nu = WGS84_A / math.sqrt(1 - WGS84_E2 * math.sin(latitude) ** 2)
     height = d_xy / math.cos(latitude) - nu
 
     latitude_over = -0.1 if latitude >= 0 else 0.1
     loop_count = 0
-    while (
-        abs(latitude - latitude_over) > GEO_REQUIRED_PRECISION
-        and loop_count < 50
-    ):
+    while (abs(latitude - latitude_over) > GEO_REQUIRED_PRECISION and loop_count < 50):
+
         loop_count += 1
         latitude_over = latitude
-        latitude = math.atan(
-            (z * (1 + height / nu)) / (d_xy * ((1 - WGS84_E2) + height / nu))
-        )
+        latitude = math.atan((z * (1 + height / nu)) / (d_xy * ((1 - WGS84_E2) + height / nu)))
         nu = WGS84_A / math.sqrt(1 - WGS84_E2 * math.sin(latitude) ** 2)
         height = d_xy / math.cos(latitude) - nu
+
     return latitude, math.atan2(y, x), height
 
 
-def cat048_polar_to_wgs84_with_height(
-    rho_nm: float,
-    theta_degrees: float,
-    altitude_ft: float | None = None,
-) -> tuple[float, float, float] | None:
+def cat048_polar_to_wgs84_with_height(rho_nm: float, theta_degrees: float, altitude_ft: float | None = None ) -> tuple[float, float, float] | None:
     """Convert a CAT048 polar position (I048/040) to WGS-84 (lat, lon deg, h m).
 
     Follows the EUROCONTROL GeoUtils.cs chain:
@@ -2775,6 +2506,7 @@ def cat048_polar_to_wgs84_with_height(
     -> geocentric (SR10) -> geodesic (SR18).
     Without a valid target altitude, assumes it is at the radar antenna height.
     """
+    
     if (
         not math.isfinite(rho_nm)
         or rho_nm < 0
@@ -2787,6 +2519,7 @@ def cat048_polar_to_wgs84_with_height(
     target_height = (
         RADAR_BCN_ALTITUDE_METERS if altitude_ft is None else altitude_ft * 0.3048
     )
+
     radar_height = RADAR_BCN_ALTITUDE_METERS
     earth_radius = RADAR_BCN_EARTH_RADIUS
 
@@ -2800,6 +2533,7 @@ def cat048_polar_to_wgs84_with_height(
             - radar_height * radar_height
             - rho * rho
         ) / (2 * rho * (earth_radius + radar_height))
+
         elevation = math.asin(sine) if -1.0 < sine < 1.0 else math.pi / 2.0
 
     # GeoUtils.change_radar_spherical2radar_cartesian
@@ -2825,21 +2559,17 @@ def cat048_polar_to_wgs84_with_height(
     return math.degrees(latitude), math.degrees(longitude), height
 
 
-def cat048_polar_to_wgs84(
-    rho_nm: float,
-    theta_degrees: float,
-    altitude_ft: float | None = None,
-) -> tuple[float, float] | None:
+def cat048_polar_to_wgs84(rho_nm: float, theta_degrees: float, altitude_ft: float | None = None ) -> tuple[float, float] | None:
     """Same as cat048_polar_to_wgs84_with_height, returning only (lat, lon)."""
+
     result = cat048_polar_to_wgs84_with_height(rho_nm, theta_degrees, altitude_ft)
     if result is None:
         return None
     return result[0], result[1]
 
 
-def cat048_position(
-    items: dict[DataItemType, DataItem],
-) -> tuple[float, float] | None:
+def cat048_position(items: dict[DataItemType, DataItem]) -> tuple[float, float] | None:
+
     position = items.get(DataItemType.I048_040)
     if position is None:
         return None
@@ -2887,10 +2617,7 @@ CAT048_REGION_IDENTITY_ITEMS = frozenset(
 )
 
 
-def region_aircraft_id(
-    category: CategoryMessage,
-    items: dict[DataItemType, DataItem],
-) -> str | None:
+def region_aircraft_id(category: CategoryMessage, items: dict[DataItemType, DataItem]) -> str | None:
     if category == CategoryMessage.CAT021:
         address_item = items.get(DataItemType.I021_080)
         address_name = "TARGET ADDRESS"
