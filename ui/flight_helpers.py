@@ -13,14 +13,14 @@ from main import CategoryMessage, is_inside_region
 
 
 # Runway centerlines are from OpenStreetMap contributors (ODbL).
-_BCN_RUNWAY_CENTERLINES = (
+BCN_RUNWAY_CENTERLINES = (
     ((2.1037573, 41.3057267), (2.0719314, 41.2948389)),
     ((2.0743423, 41.2822971), (2.1032959, 41.2922249)),
     ((2.0946558, 41.3092834), (2.0848517, 41.2877822)),
 )
-_BCN_AIRPORT_BOUNDS = (41.275, 2.058, 41.317, 2.118)
-_EARTH_RADIUS_METERS = 6_371_000
-_BCN_REFERENCE_LATITUDE = math.radians(41.3)
+BCN_AIRPORT_BOUNDS = (41.275, 2.058, 41.317, 2.118)
+EARTH_RADIUS_METERS = 6_371_000
+BCN_REFERENCE_LATITUDE = math.radians(41.3)
 
 
 def airport_playback_position_visible(
@@ -39,7 +39,7 @@ def airport_playback_position_visible(
     ):
         return False
     min_latitude, min_longitude, max_latitude, max_longitude = (
-        _BCN_AIRPORT_BOUNDS
+        BCN_AIRPORT_BOUNDS
     )
     if (
         point.altitude is not None
@@ -61,17 +61,17 @@ def airport_playback_position_visible(
 
     def local_xy(longitude: float, latitude: float) -> tuple[float, float]:
         return (
-            _EARTH_RADIUS_METERS
+            EARTH_RADIUS_METERS
             * math.radians(longitude)
-            * math.cos(_BCN_REFERENCE_LATITUDE),
-            _EARTH_RADIUS_METERS * math.radians(latitude),
+            * math.cos(BCN_REFERENCE_LATITUDE),
+            EARTH_RADIUS_METERS * math.radians(latitude),
         )
 
     aircraft_x, aircraft_y = local_xy(point.longitude, point.latitude)
     if heading_deg is not None and not math.isfinite(heading_deg):
         return False
 
-    for start, end in _BCN_RUNWAY_CENTERLINES:
+    for start, end in BCN_RUNWAY_CENTERLINES:
         start_x, start_y = local_xy(*start)
         end_x, end_y = local_xy(*end)
         dx, dy = end_x - start_x, end_y - start_y

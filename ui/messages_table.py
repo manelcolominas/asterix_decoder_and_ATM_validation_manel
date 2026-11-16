@@ -24,8 +24,8 @@ class AsterixMessagesTableModel(QAbstractTableModel):
         self.messages = messages
         self.columns = columns
         self.header_rows = get_asterix_csv_header_rows(self.columns)
-        self._cached_message_row = -1
-        self._cached_values: list[object] = []
+        self.cached_message_row = -1
+        self.cached_values: list[object] = []
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.messages) + len(self.header_rows)
@@ -46,15 +46,15 @@ class AsterixMessagesTableModel(QAbstractTableModel):
         if index.column() == 0:
             return self.messages[message_row].category.name
 
-        if message_row != self._cached_message_row:
-            self._cached_values = format_asterix_csv_row(self.messages[message_row], self.columns)
-            self._cached_message_row = message_row
+        if message_row != self.cached_message_row:
+            self.cached_values = format_asterix_csv_row(self.messages[message_row], self.columns)
+            self.cached_message_row = message_row
 
-        value = self._cached_values[index.column() - 1]
+        value = self.cached_values[index.column() - 1]
         return "" if value is None else str(value)
 
 
-def _cat048_target_type(record) -> tuple[bool, bool]:
+def cat048_target_type(record) -> tuple[bool, bool]:
     # (is_pure_blanc, is_fixed_transponder) for a CAT048 record.
     report_descriptor = get_item_values(record, DataItemType.I048_020.value)
     report_type = report_descriptor.get("TYP") if report_descriptor else None
@@ -70,7 +70,7 @@ def _cat048_target_type(record) -> tuple[bool, bool]:
     return is_pure_blanc, is_fixed_transponder
 
 
-def _record_identification(category: CategoryMessage, record) -> str | None:
+def record_identification(category: CategoryMessage, record) -> str | None:
     if category is CategoryMessage.CAT021:
         item_type, field_name = DataItemType.I021_170, "TARGET IDENTIFICATION"
     elif category is CategoryMessage.CAT048:
@@ -117,12 +117,12 @@ def filter_asterix_messages(
         records = []
         for record in message.records:
             if filter_target_identification:
-                value = _record_identification(message.category, record)
+                value = record_identification(message.category, record)
                 if value is None or target_identification not in value.casefold():
                     continue
 
             if type_applies:
-                is_pure_blanc, is_fixed_transponder = _cat048_target_type(record)
+                is_pure_blanc, is_fixed_transponder = cat048_target_type(record)
                 if show_types and not (
                     (show_pure_blanc and is_pure_blanc)
                     or (show_fixed_transponder and is_fixed_transponder)

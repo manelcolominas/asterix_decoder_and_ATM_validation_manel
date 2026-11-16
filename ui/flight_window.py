@@ -58,10 +58,6 @@ from track_utils import (
 )
 from workers import AsterixCsvWorker, AsterixDecodeWorker
 from main import AsterixMessage, CategoryMessage, CsvColumn
-from project_logging import get_project_logger
-
-
-simulation_logger = get_project_logger("simulation")
 
 
 class FlightWindow(QMainWindow):
@@ -73,26 +69,18 @@ class FlightWindow(QMainWindow):
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
         self.asterix_messages: list[AsterixMessage] = []
         self.asterix_columns: list[CsvColumn] = []
-        self._selected_file_names: list[str] = []
-        self._filter_to_region = False
-        self._decode_thread: QThread | None = None
-        self._decode_worker: AsterixDecodeWorker | None = None
-        self._csv_thread: QThread | None = None
-        self._csv_worker: AsterixCsvWorker | None = None
+        self.selected_file_names: list[str] = []
+        self.filter_to_region = False
+        self.decode_thread: QThread | None = None
+        self.decode_worker: AsterixDecodeWorker | None = None
+        self.csv_thread: QThread | None = None
+        self.csv_worker: AsterixCsvWorker | None = None
         self.flight_by_id: dict[str, tuple[Flight, list[TrackPoint]]] = {}
         self.playback_points: dict[str, list[tuple[int, TrackPoint]]] = {}
         self.playback_frame_indices: dict[str, list[int]] = {}
         self.timeline_timestamps: list[float | None] = []
         self.current_frame = 0
 
-        ###### DEBUG FLIGHTS
-        self._debug_track_ids = {
-            "icao:4CA739:CAT021",
-            "icao:4D2242:CAT021",
-            "icao:4D2265:CAT021",
-        }
-        self._debug_last_frame = None
-        #####
 
         self.playback_position = 0.0
         self.playback_start_position = 0.0
@@ -109,9 +97,9 @@ class FlightWindow(QMainWindow):
             ("360×", 360),
         )
         self.total_flights = 0
-        self._current_positions: dict[str, tuple[TrackPoint, float | None]] = {}
-        self._flight_visibility: dict[str, bool] = {}
-        self._settings = QSettings("ASTERIX", "FlightTracker")
+        self.current_positions: dict[str, tuple[TrackPoint, float | None]] = {}
+        self.flight_visibility: dict[str, bool] = {}
+        self.settings = QSettings("ASTERIX", "FlightTracker")
         self.setAcceptDrops(True)
         self.playback_timer = QTimer(self)
         self.playback_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -297,7 +285,7 @@ class FlightWindow(QMainWindow):
         playback_controls.addWidget(self.next_frame_button)
         playback_controls.addWidget(QLabel("Velocitat:"))
         self.playback_speed_combo = QComboBox()
-        for label, _speed in self.playback_speed_options:
+        for label, speed in self.playback_speed_options:
             self.playback_speed_combo.addItem(label)
         self.playback_speed_combo.setCurrentIndex(0)
         self.playback_speed_combo.currentIndexChanged.connect(
@@ -328,7 +316,7 @@ class FlightWindow(QMainWindow):
             for category in (CategoryMessage.CAT021, CategoryMessage.CAT048)
         }
         for checkbox in self.asterix_category_filters.values():
-            checkbox.toggled.connect(self._refresh_asterix_messages_view)
+            checkbox.toggled.connect(self.refresh_asterix_messages_view)
             filters_layout.addWidget(checkbox)
 
         target_type_layout = QHBoxLayout()
@@ -354,7 +342,7 @@ class FlightWindow(QMainWindow):
             )
             checkbox.toggled.connect(
                 lambda checked, opposite=opposite_filters[key]: (
-                    self._on_target_type_filter_toggled(checked, opposite)
+                    self.on_target_type_filter_toggled(checked, opposite)
                 )
             )
             target_type_layout.addWidget(checkbox)
@@ -366,7 +354,7 @@ class FlightWindow(QMainWindow):
         )
         self.asterix_target_identification_filter.setClearButtonEnabled(True)
         self.asterix_target_identification_filter.textChanged.connect(
-            self._refresh_asterix_messages_view
+            self.refresh_asterix_messages_view
         )
         filters_layout.addWidget(self.asterix_target_identification_filter)
         filters_layout.addStretch(1)
@@ -389,7 +377,7 @@ class FlightWindow(QMainWindow):
         self.asterix_table.horizontalHeader().setDefaultSectionSize(140)
         messages_layout.addWidget(self.asterix_table)
         self.asterix_table_model: AsterixMessagesTableModel | None = None
-        self._refresh_asterix_messages_view()
+        self.refresh_asterix_messages_view()
         self.content_tabs.addTab(messages_panel, "Missatges ASTERIX")
 
         # Barra d'estat: coordenades a l'esquerra, atribució del mapa a la dreta.
@@ -410,10 +398,10 @@ class FlightWindow(QMainWindow):
         layout.addWidget(splitter)
         self.setCentralWidget(central_widget)
 
-        self._setup_shortcuts()
+        self.setup_shortcuts()
         self.set_flights([])
 
-    def _setup_shortcuts(self) -> None:
+    def setup_shortcuts(self) -> None:
         bindings = (
             ("Ctrl+O", self.choose_file),
             ("Ctrl+E", self.export_csv),
@@ -437,15 +425,15 @@ class FlightWindow(QMainWindow):
         self.flight_filter.setFocus()
         self.flight_filter.selectAll()
 
-    def _is_busy(self) -> bool:
-        return self._decode_thread is not None or self._csv_thread is not None
+    def is_busy(self) -> bool:
+        return self.decode_thread is not None or self.csv_thread is not None
 
-    def _set_busy(self, busy: bool) -> None:
+    def set_busy(self, busy: bool) -> None:
         self.choose_file_button.setEnabled(not busy)
         self.busy_bar.setVisible(busy)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls() and not self._is_busy():
+        if event.mimeData().hasUrls() and not self.is_busy():
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
@@ -463,7 +451,7 @@ class FlightWindow(QMainWindow):
         self.load_files(paths)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._is_busy():
+        if self.is_busy():
             QMessageBox.information(
                 self,
                 "Operació en curs",
@@ -475,22 +463,22 @@ class FlightWindow(QMainWindow):
         super().closeEvent(event)
 
     def choose_file(self) -> None:
-        if self._is_busy():
+        if self.is_busy():
             return
 
         file_names, _ = QFileDialog.getOpenFileNames(
             self,
             "Tria un o més fitxers ASTERIX",
-            self._settings.value("last_dir", "", type=str),
+            self.settings.value("last_dir", "", type=str),
             "Fitxers ASTERIX (*.ast);;Tots els fitxers (*)",
         )
         if not file_names:
             return
-        self._settings.setValue("last_dir", str(Path(file_names[0]).parent))
+        self.settings.setValue("last_dir", str(Path(file_names[0]).parent))
         self.load_files(file_names)
 
     def load_files(self, file_names: list[str]) -> None:
-        if self._is_busy():
+        if self.is_busy():
             return
 
         question = QMessageBox(self)
@@ -513,44 +501,44 @@ class FlightWindow(QMainWindow):
         if question.clickedButton() not in (all_messages_button, region_button):
             return
         filter_to_region = question.clickedButton() is region_button
-        self._filter_to_region = filter_to_region
+        self.filter_to_region = filter_to_region
 
         file_paths = [Path(file_name) for file_name in file_names]
-        self._selected_file_names = [path.name for path in file_paths]
+        self.selected_file_names = [path.name for path in file_paths]
         self.selected_file_label.setText(
             f"Descodificant {len(file_paths)} fitxer(s): "
-            + ", ".join(self._selected_file_names)
+            + ", ".join(self.selected_file_names)
         )
         self.asterix_messages = []
         self.asterix_columns = []
-        self._refresh_asterix_messages_view()
+        self.refresh_asterix_messages_view()
         self.show_messages_button.setEnabled(False)
         self.export_csv_button.setEnabled(False)
         self.set_flights([])
-        if self._filter_to_region:
+        if self.filter_to_region:
             self.position_count.setText(
                 "Descodificant missatges ASTERIX de la regió..."
             )
         else:
             self.position_count.setText("Descodificant missatges ASTERIX...")
-        self._set_busy(True)
+        self.set_busy(True)
 
         thread = QThread(self)
         worker = AsterixDecodeWorker(file_paths, filter_to_region)
         worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_decode_success)
-        worker.failed.connect(self._on_decode_failure)
+        worker.succeeded.connect(self.on_decode_success)
+        worker.failed.connect(self.on_decode_failure)
         worker.finished.connect(thread.quit)
         thread.started.connect(worker.run)
         thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_decode_thread_finished)
+        thread.finished.connect(self.on_decode_thread_finished)
         thread.finished.connect(thread.deleteLater)
-        self._decode_thread = thread
-        self._decode_worker = worker
+        self.decode_thread = thread
+        self.decode_worker = worker
         thread.start()
 
     @Slot(object, object, object, float)
-    def _on_decode_success(
+    def on_decode_success(
         self,
         messages: list[AsterixMessage],
         flights: list[Flight],
@@ -559,8 +547,8 @@ class FlightWindow(QMainWindow):
     ) -> None:
         self.asterix_messages = messages
         self.asterix_columns = columns
-        self._refresh_asterix_messages_view()
-        self.selected_file_label.setText(", ".join(self._selected_file_names))
+        self.refresh_asterix_messages_view()
+        self.selected_file_label.setText(", ".join(self.selected_file_names))
         self.show_messages_button.setEnabled(bool(messages))
         self.set_flights(flights)
         self.position_count.setText(
@@ -568,7 +556,7 @@ class FlightWindow(QMainWindow):
             f"Vols amb posició: {len(self.flights_with_history)}"
         )
         if not messages:
-            if self._filter_to_region:
+            if self.filter_to_region:
                 self.position_count.setText(
                     "No s'han trobat avions amb missatges dins la regió "
                     "desitjada als fitxers seleccionats."
@@ -585,7 +573,7 @@ class FlightWindow(QMainWindow):
         )
 
     @Slot(str)
-    def _on_decode_failure(self, error: str) -> None:
+    def on_decode_failure(self, error: str) -> None:
         self.position_count.setText("No s'han pogut descodificar els fitxers.")
         QMessageBox.critical(
             self,
@@ -594,10 +582,10 @@ class FlightWindow(QMainWindow):
         )
 
     @Slot()
-    def _on_decode_thread_finished(self) -> None:
-        self._decode_thread = None
-        self._decode_worker = None
-        self._set_busy(False)
+    def on_decode_thread_finished(self) -> None:
+        self.decode_thread = None
+        self.decode_worker = None
+        self.set_busy(False)
 
     def show_asterix_messages(self) -> None:
         if not self.asterix_messages or not self.asterix_columns:
@@ -605,8 +593,8 @@ class FlightWindow(QMainWindow):
 
         self.content_tabs.setCurrentIndex(1)
 
-    def _refresh_asterix_messages_view(self) -> None:
-        messages = self._filtered_asterix_messages()
+    def refresh_asterix_messages_view(self) -> None:
+        messages = self.filtered_asterix_messages()
         self.asterix_messages_count.setText(
             f"Missatges mostrats: {len(messages)} / {len(self.asterix_messages)}"
         )
@@ -618,10 +606,10 @@ class FlightWindow(QMainWindow):
             self.asterix_table_model.deleteLater()
         self.asterix_table_model = model
         self.export_csv_button.setEnabled(
-            bool(messages) and self._csv_thread is None
+            bool(messages) and self.csv_thread is None
         )
 
-    def _filtered_asterix_messages(self) -> list[AsterixMessage]:
+    def filtered_asterix_messages(self) -> list[AsterixMessage]:
         categories = {
             category
             for category, checkbox in self.asterix_category_filters.items()
@@ -638,21 +626,21 @@ class FlightWindow(QMainWindow):
             target_identification=self.asterix_target_identification_filter.text(),
         )
 
-    def _on_target_type_filter_toggled(self, checked: bool, opposite: str) -> None:
+    def on_target_type_filter_toggled(self, checked: bool, opposite: str) -> None:
         if checked:
             opposite_checkbox = self.asterix_report_type_filters[opposite]
             opposite_checkbox.blockSignals(True)
             opposite_checkbox.setChecked(False)
             opposite_checkbox.blockSignals(False)
-        self._refresh_asterix_messages_view()
+        self.refresh_asterix_messages_view()
 
     def export_csv(self) -> None:
-        messages = self._filtered_asterix_messages()
+        messages = self.filtered_asterix_messages()
         if not messages:
             return
 
         default_file_name = (
-            f"{Path(self._selected_file_names[0]).stem}"
+            f"{Path(self.selected_file_names[0]).stem}"
             "_missatges_decodificats.csv"
         )
         file_name, _ = QFileDialog.getSaveFileName(
@@ -669,25 +657,25 @@ class FlightWindow(QMainWindow):
             file_path = file_path.with_suffix(".csv")
 
         self.export_csv_button.setEnabled(False)
-        self._set_busy(True)
+        self.set_busy(True)
         thread = QThread(self)
         worker = AsterixCsvWorker(
             messages, self.asterix_columns, file_path
         )
         worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_csv_export_success)
-        worker.failed.connect(self._on_csv_export_failure)
+        worker.succeeded.connect(self.on_csv_export_success)
+        worker.failed.connect(self.on_csv_export_failure)
         worker.finished.connect(thread.quit)
         thread.started.connect(worker.run)
         thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_csv_thread_finished)
+        thread.finished.connect(self.on_csv_thread_finished)
         thread.finished.connect(thread.deleteLater)
-        self._csv_thread = thread
-        self._csv_worker = worker
+        self.csv_thread = thread
+        self.csv_worker = worker
         thread.start()
 
     @Slot(str)
-    def _on_csv_export_success(self, file_name: str) -> None:
+    def on_csv_export_success(self, file_name: str) -> None:
         QMessageBox.information(
             self,
             "Exportació completada",
@@ -695,7 +683,7 @@ class FlightWindow(QMainWindow):
         )
 
     @Slot(str)
-    def _on_csv_export_failure(self, error: str) -> None:
+    def on_csv_export_failure(self, error: str) -> None:
         QMessageBox.critical(
             self,
             "Error en exportar els missatges ASTERIX",
@@ -703,12 +691,12 @@ class FlightWindow(QMainWindow):
         )
 
     @Slot()
-    def _on_csv_thread_finished(self) -> None:
-        self._csv_thread = None
-        self._csv_worker = None
-        self._set_busy(False)
+    def on_csv_thread_finished(self) -> None:
+        self.csv_thread = None
+        self.csv_worker = None
+        self.set_busy(False)
         self.export_csv_button.setEnabled(
-            bool(self._filtered_asterix_messages())
+            bool(self.filtered_asterix_messages())
         )
 
     def set_flights(self, flights: list[Flight]) -> None:
@@ -717,7 +705,7 @@ class FlightWindow(QMainWindow):
         self.flights_with_history = [
             (flight, points)
             for flight in flights
-            if (points := valid_history(flight, self._filter_to_region))
+            if (points := valid_history(flight, self.filter_to_region))
         ]
         self.flights_with_history.sort(
             key=lambda item: (
@@ -793,7 +781,7 @@ class FlightWindow(QMainWindow):
         self.set_playback_speed(self.playback_speed_combo.currentIndex())
         self.update_playback_controls()
         self.total_flights = len(flights)
-        self._flight_visibility = {
+        self.flight_visibility = {
             flight.track_id: True for flight, _ in self.flights_with_history
         }
         self.flight_list.blockSignals(True)
@@ -828,7 +816,7 @@ class FlightWindow(QMainWindow):
             )
         ]
 
-    def update_map(self, *_args: object, fit: bool = False) -> None:
+    def update_map(self, *args: object, fit: bool = False) -> None:
         self.render_playback_frame(fit=fit)
 
     def render_playback_frame(self, fit: bool = False) -> None:
@@ -846,7 +834,7 @@ class FlightWindow(QMainWindow):
                 self.playback_frame_indices.get(flight.track_id, []),
             )
         ]
-        self._sync_flight_list(active_flights)
+        self.sync_flight_list(active_flights)
         selected_ids = {flight.track_id for flight, _ in self.selected_flights()}
         visible_flights: list[tuple[Flight, list[TrackPoint]]] = []
         for flight, _ in self.flights_with_history:
@@ -871,9 +859,9 @@ class FlightWindow(QMainWindow):
         visible_active_flights = [
             flight
             for flight in active_flights
-            if flight.track_id in self._current_positions
+            if flight.track_id in self.current_positions
         ]
-        self._sync_flight_list(visible_active_flights)
+        self.sync_flight_list(visible_active_flights)
         self.update_selection_details()
         selected = self.selected_flights()
         point_count = sum(len(points) for _, points in selected)
@@ -898,11 +886,11 @@ class FlightWindow(QMainWindow):
             )
         self.update_timeline_label()
 
-    def _sync_flight_list(self, active_flights: list[Flight]) -> None:
+    def sync_flight_list(self, active_flights: list[Flight]) -> None:
         for index in range(self.flight_list.count()):
             item = self.flight_list.item(index)
             track_id = item.data(Qt.ItemDataRole.UserRole)
-            self._flight_visibility[track_id] = (
+            self.flight_visibility[track_id] = (
                 item.checkState() == Qt.CheckState.Checked
             )
 
@@ -930,7 +918,7 @@ class FlightWindow(QMainWindow):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(
                     Qt.CheckState.Checked
-                    if self._flight_visibility.get(flight.track_id, True)
+                    if self.flight_visibility.get(flight.track_id, True)
                     else Qt.CheckState.Unchecked
                 )
                 self.flight_list.addItem(item)
@@ -1010,71 +998,8 @@ class FlightWindow(QMainWindow):
                 continue
             positions[track_id] = (point, heading)
 
-
-        debug_start_seconds = 4 * 3600 + 40 * 60  # 04:40:00
-        debug_end_seconds = 4 * 3600 + 50 * 60    # 04:50:00
-
-        debug_timestamp = (
-            self.timeline_timestamps[self.current_frame]
-            if self.current_frame < len(self.timeline_timestamps)
-            else None
-        )
-
-        if debug_timestamp is not None:
-            debug_time_seconds = int(debug_timestamp) % 86_400
-            debug_time_label = format_utc(debug_timestamp)
-
-            if (
-                debug_start_seconds <= debug_time_seconds <= debug_end_seconds
-                and self.current_frame != self._debug_last_frame
-            ):
-                for track_id in self._debug_track_ids:
-                    position_data = positions.get(track_id)
-                    if position_data is None:
-                        simulation_logger.debug(
-                            f"[SIM] hora={debug_time_label} "
-                            f"frame={self.current_frame} {track_id}: sense posició"
-                        )
-                        continue
-
-                    point, heading = position_data
-                    track_points = self.playback_points.get(track_id, [])
-                    point_index = bisect_right(
-                        self.playback_frame_indices.get(track_id, []),
-                        self.playback_position,
-                    )
-                    previous = (
-                        track_points[point_index - 1][1] if point_index else None
-                    )
-                    following = (
-                        track_points[point_index][1]
-                        if point_index < len(track_points)
-                        else None
-                    )
-
-                    previous_source = (
-                        previous.source_category.name
-                        if previous and previous.source_category
-                        else "?"
-                    )
-                    following_source = (
-                        following.source_category.name
-                        if following and following.source_category
-                        else "?"
-                    )
-
-                    simulation_logger.debug(
-                        f"[SIM] hora={debug_time_label} "
-                        f"frame={self.current_frame} "
-                        f"playback={self.playback_position:.2f} {track_id} "
-                        f"lat={point.latitude:.6f} lon={point.longitude:.6f} "
-                        f"alt={point.altitude} heading={heading}° "
-                        f"fonts={previous_source}->{following_source}"
-                    )
-
-                self._debug_last_frame = self.current_frame
         self.map_view.update_playback_positions(positions)
-        self._current_positions = positions
+        self.current_positions = positions
         self.update_selection_details()
 
     def update_timeline_label(self) -> None:
@@ -1125,7 +1050,7 @@ class FlightWindow(QMainWindow):
     def set_playback_speed(self, index: int) -> None:
         was_playing = self.playback_timer.isActive()
         if was_playing:
-            self._update_playback_position()
+            self.update_playback_position()
         self.playback_speed = self.playback_speed_options[index][1]
         if was_playing and self.playback_timer.isActive():
             self.playback_start_position = self.playback_position
@@ -1135,7 +1060,7 @@ class FlightWindow(QMainWindow):
         if not self.timeline_timestamps:
             return
         if self.playback_timer.isActive():
-            self._update_playback_position()
+            self.update_playback_position()
             self.playback_timer.stop()
             self.update_playback_controls()
             return
@@ -1149,14 +1074,6 @@ class FlightWindow(QMainWindow):
         self.playback_start_position = self.playback_position
         self.playback_clock.start()
         self.playback_timer.start()
-        simulation_logger.info(
-            "Inici de simulació: frame=%d, total_frames=%d, vols=%d, velocitat=%dx",
-            self.current_frame,
-            self.timeline_slider.maximum() + 1,
-            self.total_flights,
-            self.playback_speed,
-        )
-        #####
         self.update_playback_controls()
 
     def reset_playback(self) -> None:
@@ -1173,9 +1090,9 @@ class FlightWindow(QMainWindow):
         self.update_playback_controls()
 
     def advance_frame(self) -> None:
-        self._update_playback_position()
+        self.update_playback_position()
 
-    def _update_playback_position(self) -> None:
+    def update_playback_position(self) -> None:
         max_frame = self.timeline_slider.maximum()
         duration_ms = self.simulation_duration_seconds * 1000 / self.playback_speed
         elapsed_ms = self.playback_clock.elapsed()
@@ -1206,7 +1123,7 @@ class FlightWindow(QMainWindow):
             self.update_playback_controls()
 
     @staticmethod
-    def _seek_duration_seconds() -> int:
+    def seek_duration_seconds() -> int:
         modifiers = QApplication.keyboardModifiers()
         if bool(modifiers & Qt.KeyboardModifier.ControlModifier):
             return 300
@@ -1214,18 +1131,18 @@ class FlightWindow(QMainWindow):
             return 60
         return 10
 
-    def _seek_playback(self, direction: int) -> None:
+    def seek_playback(self, direction: int) -> None:
         if not self.timeline_timestamps:
             return
         if self.playback_timer.isActive():
-            self._update_playback_position()
+            self.update_playback_position()
 
         max_frame = self.timeline_slider.maximum()
         frame_delta = max(
             1,
             round(
                 max_frame
-                * self._seek_duration_seconds()
+                * self.seek_duration_seconds()
                 / self.simulation_duration_seconds
             ),
         )
@@ -1236,21 +1153,21 @@ class FlightWindow(QMainWindow):
         self.timeline_slider.setValue(target_frame)
 
     def step_backward(self) -> None:
-        self._seek_playback(-1)
+        self.seek_playback(-1)
 
     def step_forward(self) -> None:
-        self._seek_playback(1)
+        self.seek_playback(1)
 
     def fit_map(self) -> None:
-        self._fit_to_selected_flights()
+        self.fit_to_selected_flights()
 
-    def _fit_to_selected_flights(self) -> None:
+    def fit_to_selected_flights(self) -> None:
         selected = self.selected_flights()
         selected_ids = {flight.track_id for flight, _ in selected}
         history_points = [point for _, points in selected for point in points]
         self.map_view.fit_to_flights(selected_ids, history_points)
 
-    def select_map_flight(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
+    def select_map_flight(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         track_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         self.map_view.select_aircraft(track_id)
         self.update_selection_details()
@@ -1271,7 +1188,7 @@ class FlightWindow(QMainWindow):
             "Mercator"
         )
 
-    def _set_visible_check_state(self, state: Qt.CheckState) -> None:
+    def set_visible_check_state(self, state: Qt.CheckState) -> None:
         self.flight_list.blockSignals(True)
         try:
             for index in range(self.flight_list.count()):
@@ -1283,10 +1200,10 @@ class FlightWindow(QMainWindow):
         self.update_map()
 
     def select_all_flights(self) -> None:
-        self._set_visible_check_state(Qt.CheckState.Checked)
+        self.set_visible_check_state(Qt.CheckState.Checked)
 
     def clear_selection(self) -> None:
-        self._set_visible_check_state(Qt.CheckState.Unchecked)
+        self.set_visible_check_state(Qt.CheckState.Unchecked)
 
     def apply_flight_filter(self, text: str) -> None:
         needle = text.strip().lower()
@@ -1326,7 +1243,7 @@ class FlightWindow(QMainWindow):
             self.current_frame,
             self.playback_frame_indices.get(track_id, []),
         )
-        position = self._current_positions.get(track_id)
+        position = self.current_positions.get(track_id)
         if not is_active or position is None:
             lines.append("No actiu en l'instant actual")
         else:

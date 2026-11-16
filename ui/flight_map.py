@@ -89,23 +89,23 @@ class FlightMap(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._flight_items: dict[str, FlightItems] = {}
-        self._svg_renderers: dict[Path, QSvgRenderer] = {}
-        self._satellite_mode = True
-        self._tile_group = QGraphicsItemGroup()
-        self._tile_group.setZValue(-10)
-        self.map_scene.addItem(self._tile_group)
-        self._tile_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
-        self._tile_items: dict[tuple[int, int, int], QGraphicsPixmapItem] = {}
-        self._tile_requests: dict[QNetworkReply, tuple[int, int, int]] = {}
-        self._desired_tiles: set[tuple[int, int, int]] = set()
-        self._tile_errors: dict[tuple[int, int, int], str] = {}
-        self._network = QNetworkAccessManager(self)
-        self._tile_status = (f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals...")
-        self._selected_aircraft: str | None = None
-        self._labels_visible = True
-        self._trails_visible = True
-        self._label_track_ids: set[str] = set()
+        self.flight_items: dict[str, FlightItems] = {}
+        self.svg_renderers: dict[Path, QSvgRenderer] = {}
+        self.satellite_mode = True
+        self.tile_group = QGraphicsItemGroup()
+        self.tile_group.setZValue(-10)
+        self.map_scene.addItem(self.tile_group)
+        self.tile_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
+        self.tile_items: dict[tuple[int, int, int], QGraphicsPixmapItem] = {}
+        self.tile_requests: dict[QNetworkReply, tuple[int, int, int]] = {}
+        self.desired_tiles: set[tuple[int, int, int]] = set()
+        self.tile_errors: dict[tuple[int, int, int], str] = {}
+        self.network = QNetworkAccessManager(self)
+        self.tile_status = (f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals...")
+        self.selected_aircraft: str | None = None
+        self.labels_visible = True
+        self.trails_visible = True
+        self.label_track_ids: set[str] = set()
         # Les finestres pare gestionen l'arrossegament de fitxers.
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
@@ -119,8 +119,8 @@ class FlightMap(QGraphicsView):
         y = -EARTH_RADIUS_METERS * math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
         return QPointF(x, y)
 
-    def _refresh_satellite_tiles(self) -> None:
-        if (not self._satellite_mode or not self.viewport().width() or not self.viewport().height()):
+    def refresh_satellite_tiles(self) -> None:
+        if (not self.satellite_mode or not self.viewport().width() or not self.viewport().height()):
             return
 
         visible_rect = self.mapToScene(self.viewport().rect()).boundingRect()
@@ -160,26 +160,26 @@ class FlightMap(QGraphicsView):
             for tile_x in range(min_x, max_x + 1)
             for tile_y in range(min_y, max_y + 1)
         }
-        self._desired_tiles = desired_tiles
+        self.desired_tiles = desired_tiles
 
-        for key in self._tile_items.keys() - desired_tiles:
-            self._tile_group.removeFromGroup(self._tile_items.pop(key))
+        for key in self.tile_items.keys() - desired_tiles:
+            self.tile_group.removeFromGroup(self.tile_items.pop(key))
 
         for key in desired_tiles:
-            if key in self._tile_items:
+            if key in self.tile_items:
                 continue
-            pixmap = self._tile_cache.get(key)
+            pixmap = self.tile_cache.get(key)
             if pixmap is not None:
-                self._tile_cache.move_to_end(key)
-                self._add_tile_item(key, pixmap)
+                self.tile_cache.move_to_end(key)
+                self.add_tile_item(key, pixmap)
             elif (
-                key not in self._tile_requests.values()
-                and key not in self._tile_errors
+                key not in self.tile_requests.values()
+                and key not in self.tile_errors
             ):
-                self._request_tile(key)
-        self._update_tile_status()
+                self.request_tile(key)
+        self.update_tile_status()
 
-    def _request_tile(self, key: tuple[int, int, int]) -> None:
+    def request_tile(self, key: tuple[int, int, int]) -> None:
         zoom, tile_x, tile_y = key
         url = WORLD_IMAGERY_TILE_URL.format(z=zoom, x=tile_x, y=tile_y)
         request = QNetworkRequest(QUrl(url))
@@ -187,33 +187,33 @@ class FlightMap(QGraphicsView):
             QNetworkRequest.KnownHeaders.UserAgentHeader,
             "ASTERIX-Decoder-ATM-Validation/1.0",
         )
-        reply = self._network.get(request)
-        self._tile_requests[reply] = key
-        reply.finished.connect(lambda reply=reply: self._finish_tile_request(reply))
+        reply = self.network.get(request)
+        self.tile_requests[reply] = key
+        reply.finished.connect(lambda reply=reply: self.finish_tile_request(reply))
 
-    def _update_tile_status(self) -> None:
-        if not self._satellite_mode:
+    def update_tile_status(self) -> None:
+        if not self.satellite_mode:
             return
         errors = [
             error
-            for key, error in self._tile_errors.items()
-            if key in self._desired_tiles
+            for key, error in self.tile_errors.items()
+            if key in self.desired_tiles
         ]
         if errors:
-            self._tile_status = (
+            self.tile_status = (
                 f"{WORLD_IMAGERY_ATTRIBUTION} · No s'han pogut carregar "
                 f"alguns tiles: {errors[0]}"
             )
-        elif any(key not in self._tile_cache for key in self._desired_tiles):
-            self._tile_status = (
+        elif any(key not in self.tile_cache for key in self.desired_tiles):
+            self.tile_status = (
                 f"{WORLD_IMAGERY_ATTRIBUTION} · Carregant imatges satel·litals..."
             )
         else:
-            self._tile_status = WORLD_IMAGERY_ATTRIBUTION
-        self.basemapStatusChanged.emit(self._tile_status)
+            self.tile_status = WORLD_IMAGERY_ATTRIBUTION
+        self.basemapStatusChanged.emit(self.tile_status)
 
-    def _finish_tile_request(self, reply: QNetworkReply) -> None:
-        key = self._tile_requests.pop(reply, None)
+    def finish_tile_request(self, reply: QNetworkReply) -> None:
+        key = self.tile_requests.pop(reply, None)
         if key is None:
             reply.deleteLater()
             return
@@ -222,31 +222,31 @@ class FlightMap(QGraphicsView):
             QNetworkRequest.Attribute.HttpStatusCodeAttribute
         )
         if reply.error() != QNetworkReply.NetworkError.NoError:
-            self._tile_errors[key] = (
+            self.tile_errors[key] = (
                 f"HTTP {status}" if status else reply.errorString()
             )
-            self._update_tile_status()
+            self.update_tile_status()
             reply.deleteLater()
             return
 
         pixmap = QPixmap()
         if not pixmap.loadFromData(reply.readAll()):
-            self._tile_errors[key] = "el proveïdor ha retornat una imatge no vàlida"
-            self._update_tile_status()
+            self.tile_errors[key] = "el proveïdor ha retornat una imatge no vàlida"
+            self.update_tile_status()
             reply.deleteLater()
             return
 
-        self._tile_errors.pop(key, None)
-        self._tile_cache[key] = pixmap
-        self._tile_cache.move_to_end(key)
-        while len(self._tile_cache) > TILE_CACHE_LIMIT:
-            self._tile_cache.popitem(last=False)
-        if self._satellite_mode and key in self._desired_tiles:
-            self._add_tile_item(key, pixmap)
-        self._update_tile_status()
+        self.tile_errors.pop(key, None)
+        self.tile_cache[key] = pixmap
+        self.tile_cache.move_to_end(key)
+        while len(self.tile_cache) > TILE_CACHE_LIMIT:
+            self.tile_cache.popitem(last=False)
+        if self.satellite_mode and key in self.desired_tiles:
+            self.add_tile_item(key, pixmap)
+        self.update_tile_status()
         reply.deleteLater()
 
-    def _add_tile_item(self, key: tuple[int, int, int], pixmap: QPixmap) -> None:
+    def add_tile_item(self, key: tuple[int, int, int], pixmap: QPixmap) -> None:
         zoom, tile_x, tile_y = key
         tile_size = 2 * WORLD_HALF_WIDTH / (1 << zoom)
         tile_item = QGraphicsPixmapItem(pixmap)
@@ -262,20 +262,20 @@ class FlightMap(QGraphicsView):
             -WORLD_HALF_WIDTH + tile_x * tile_size,
             -WORLD_HALF_HEIGHT + tile_y * tile_size,
         )
-        self._tile_group.addToGroup(tile_item)
-        self._tile_items[key] = tile_item
+        self.tile_group.addToGroup(tile_item)
+        self.tile_items[key] = tile_item
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "_satellite_mode"):
-            self._refresh_satellite_tiles()
+        if hasattr(self, "satellite_mode"):
+            self.refresh_satellite_tiles()
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)
-        self._refresh_satellite_tiles()
+        self.refresh_satellite_tiles()
 
     @staticmethod
-    def _current_position(flight: Flight, history: list[TrackPoint]) -> TrackPoint:
+    def current_position(flight: Flight, history: list[TrackPoint]) -> TrackPoint:
         current = flight.position
         if (
             current is None
@@ -300,12 +300,12 @@ class FlightMap(QGraphicsView):
         marker_group.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         marker_group.setZValue(3)
         svg_path = aircraft_svg_path()
-        renderer = self._svg_renderers.get(svg_path)
+        renderer = self.svg_renderers.get(svg_path)
         if renderer is None:
             renderer = QSvgRenderer(str(svg_path))
             if not renderer.isValid():
                 raise ValueError(f"No s'ha pogut carregar la icona d'avió: {svg_path}")
-            self._svg_renderers[svg_path] = renderer
+            self.svg_renderers[svg_path] = renderer
         source_size = renderer.defaultSize()
         if source_size.isEmpty():
             raise ValueError(f"La icona d'avió no té dimensions vàlides: {svg_path}")
@@ -338,7 +338,7 @@ class FlightMap(QGraphicsView):
         label.setBrush(QBrush(QColor("#FFFFFF")))
         label.setFont(QFont("Arial", 9, QFont.Weight.DemiBold))
         label.setPos(9, -9)
-        label.setVisible(self._labels_visible)
+        label.setVisible(self.labels_visible)
         self.map_scene.addItem(marker_group)
 
         items = FlightItems(
@@ -354,7 +354,7 @@ class FlightMap(QGraphicsView):
         return items
 
     def update_flight_items(self, items: FlightItems, flight: Flight, history: list[TrackPoint], playback: bool) -> None:
-        current = history[-1] if playback else self._current_position(flight, history)
+        current = history[-1] if playback else self.current_position(flight, history)
         items.marker_group.setPos(self.project(current.longitude, current.latitude))
         heading = track_heading(history)
         if heading is not None:
@@ -376,17 +376,17 @@ class FlightMap(QGraphicsView):
         items.live_trail.setData(0, flight.track_id)
 
     def set_flights(self,flights: list[tuple[Flight, list[TrackPoint]]], visible_ids: set[str] | None = None, fit: bool = False,playback: bool = False) -> None:
-        self._label_track_ids = flight_label_track_ids(flights, visible_ids)
+        self.label_track_ids = flight_label_track_ids(flights, visible_ids)
         flight_ids = {flight.track_id for flight, _ in flights}
-        for removed_id in self._flight_items.keys() - flight_ids:
-            items = self._flight_items.pop(removed_id)
+        for removed_id in self.flight_items.keys() - flight_ids:
+            items = self.flight_items.pop(removed_id)
             self.map_scene.removeItem(items.trail)
             self.map_scene.removeItem(items.live_trail)
             self.map_scene.removeItem(items.marker_group)
 
         for index, (flight, history) in enumerate(flights):
             track_id = flight.track_id
-            items = self._flight_items.get(track_id)
+            items = self.flight_items.get(track_id)
             if not history:
                 if items is not None:
                     items.trail.setVisible(False)
@@ -405,7 +405,7 @@ class FlightMap(QGraphicsView):
                     color,
                     playback,
                 )
-                self._flight_items[track_id] = items
+                self.flight_items[track_id] = items
             elif playback and len(history) >= len(items.history_signature):
                 if len(history) > len(items.history_signature):
                     new_points = history[len(items.history_signature) :]
@@ -428,41 +428,37 @@ class FlightMap(QGraphicsView):
                     items.trail.setPath(path)
             self.update_flight_items(items, flight, history, playback)
             visible = visible_ids is None or track_id in visible_ids
-            items.trail.setVisible(visible and self._trails_visible)
-            items.live_trail.setVisible(visible and self._trails_visible)
+            items.trail.setVisible(visible and self.trails_visible)
+            items.live_trail.setVisible(visible and self.trails_visible)
             items.marker_group.setVisible(visible)
             items.label.setVisible(
-                self._labels_visible and track_id in self._label_track_ids
+                self.labels_visible and track_id in self.label_track_ids
             )
 
-        if self._selected_aircraft not in flight_ids:
-            self._selected_aircraft = None
+        if self.selected_aircraft not in flight_ids:
+            self.selected_aircraft = None
         if fit:
             self.fit_to_flights(visible_ids)
 
     def select_aircraft(self, track_id: str | None) -> None:
-        self._selected_aircraft = track_id
-
-    @property
-    def selected_aircraft(self) -> str | None:
-        return self._selected_aircraft
+        self.selected_aircraft = track_id
 
     def set_labels_visible(self, visible: bool) -> None:
-        self._labels_visible = visible
-        for track_id, items in self._flight_items.items():
+        self.labels_visible = visible
+        for track_id, items in self.flight_items.items():
             items.label.setVisible(
-                visible and track_id in self._label_track_ids
+                visible and track_id in self.label_track_ids
             )
 
     def set_trails_visible(self, visible: bool) -> None:
-        self._trails_visible = visible
-        for items in self._flight_items.values():
+        self.trails_visible = visible
+        for items in self.flight_items.values():
             trails_visible = visible and items.marker_group.isVisible()
             items.trail.setVisible(trails_visible)
             items.live_trail.setVisible(trails_visible)
 
     def center_on_aircraft(self, track_id: str) -> bool:
-        items = self._flight_items.get(track_id)
+        items = self.flight_items.get(track_id)
         if items is None or not items.marker_group.isVisible():
             return False
         # Si el zoom és massa llunyà, apropa fins a un nivell on es vegi l'entorn.
@@ -472,21 +468,21 @@ class FlightMap(QGraphicsView):
             factor = minimum_scale / current_scale
             self.scale(factor, factor)
         self.centerOn(items.marker_group.pos())
-        self._refresh_satellite_tiles()
+        self.refresh_satellite_tiles()
         return True
 
     def update_playback_positions(
         self,
         positions: dict[str, tuple[TrackPoint, float | None]],
     ) -> None:
-        for track_id, items in self._flight_items.items():
+        for track_id, items in self.flight_items.items():
             if track_id not in positions:
                 items.trail.setVisible(False)
                 items.live_trail.setVisible(False)
                 items.marker_group.setVisible(False)
 
         for track_id, (point, heading) in positions.items():
-            items = self._flight_items.get(track_id)
+            items = self.flight_items.get(track_id)
             if items is None or not items.marker_group.isVisible():
                 continue
             live_path = QPainterPath()
@@ -521,7 +517,7 @@ class FlightMap(QGraphicsView):
             if history_points is not None
             else [
                 (longitude, latitude)
-                for track_id, items in self._flight_items.items()
+                for track_id, items in self.flight_items.items()
                 if visible_ids is None or track_id in visible_ids
                 for _, longitude, latitude in items.history_signature
             ]
@@ -554,7 +550,7 @@ class FlightMap(QGraphicsView):
             south_east = self.project(15, 34)
             rect = QRectF(north_west, south_east).normalized()
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
-        self._refresh_satellite_tiles()
+        self.refresh_satellite_tiles()
 
     def center_on_airport(self) -> None:
         """Centra la càmera sobre l'aeroport de BCN amb un zoom proper."""
@@ -571,20 +567,20 @@ class FlightMap(QGraphicsView):
             2 * half_size,
         )
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
-        self._refresh_satellite_tiles()
+        self.refresh_satellite_tiles()
 
     def zoom_in(self) -> None:
-        self._zoom(1.25)
+        self.zoom(1.25)
 
     def zoom_out(self) -> None:
-        self._zoom(0.8)
+        self.zoom(0.8)
 
-    def _zoom(self, factor: float) -> None:
+    def zoom(self, factor: float) -> None:
         current_scale = self.transform().m11()
         if (factor > 1 and current_scale >= 0.05) or (factor < 1 and current_scale <= 0.000002):
             return
         self.scale(factor, factor)
-        self._refresh_satellite_tiles()
+        self.refresh_satellite_tiles()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -615,5 +611,5 @@ class FlightMap(QGraphicsView):
             super().wheelEvent(event)
             return
         factor = 1.25 if delta > 0 else 0.8
-        self._zoom(factor)
+        self.zoom(factor)
         event.accept()

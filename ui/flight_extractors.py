@@ -104,7 +104,7 @@ def get_altitude(
     return indicated_altitude_ft
 
 
-def _finite_number(value: Any) -> float | None:
+def finite_number(value: Any) -> float | None:
     if isinstance(value, (int, float)) and math.isfinite(value):
         return float(value)
     return None
@@ -119,7 +119,7 @@ def get_ground_speed(
         value = item_values.get("I048/200", {}).get("CALCULATED GROUNDSPEED (kt)")
     else:
         return None
-    return _finite_number(value)
+    return finite_number(value)
 
 
 def get_heading(
@@ -131,7 +131,7 @@ def get_heading(
         value = item_values.get("I048/200", {}).get("CALCULATED HEADING (deg)")
     else:
         return None
-    return _finite_number(value)
+    return finite_number(value)
 
 
 def get_vertical_rate(
@@ -142,8 +142,8 @@ def get_vertical_rate(
     if category == CategoryMessage.CAT048:
         mode_s_values = item_values.get("I048/250", {})
         value = mode_s_values.get("INERTIAL VERTICAL VELOCITY (ft/min)")
-        if _finite_number(value) is None:
+        if finite_number(value) is None:
             value = mode_s_values.get("BAROMETRIC ALTITUDE RATE (ft/min)")
     else:
         return None
-    return _finite_number(value)
+    return finite_number(value)

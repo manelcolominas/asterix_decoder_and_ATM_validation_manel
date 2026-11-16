@@ -24,6 +24,9 @@ from main import (
     is_standard_qnh,
 )
 
+FIXED_TRANSPONDER_TRACK_ID = "fixed-transponder"
+FIXED_TRANSPONDER_CALLSIGN = "TRANSPONDER FIX"
+
 
 def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     """Group decoded ASTERIX records into source-specific aircraft tracks.
@@ -43,19 +46,27 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
         for record in message.records:
             item_values = get_item_values(record)
             report_descriptor = item_values.get("I048/020", {})
+            is_fixed_transponder = (
+                message.category == CategoryMessage.CAT048
+                and is_cat048_fixed_transponder_report(
+                    report_descriptor.get("RAB"),
+                    item_values.get("I048/070", {}).get("MODE 3A"),
+                )
+            )
             if (
                 message.category == CategoryMessage.CAT048
-                and (
-                    not is_cat048_mode_s_report(report_descriptor.get("TYP"))
-                    or is_cat048_fixed_transponder_report(
-                        report_descriptor.get("RAB"),
-                        item_values.get("I048/070", {}).get("MODE 3A"),
-                    )
-                )
+                and not is_fixed_transponder
+                and not is_cat048_mode_s_report(report_descriptor.get("TYP"))
             ):
                 continue
 
-            track_id = get_track_id(message.category, item_values)
+            # El transponder fix (field monitor) es mostra com una única traça
+            # pròpia, independentment de l'adreça o track number que porti.
+            track_id = (
+                FIXED_TRANSPONDER_TRACK_ID
+                if is_fixed_transponder
+                else get_track_id(message.category, item_values)
+            )
             if track_id is None:
                 continue
 
@@ -154,6 +165,8 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 callsign = item_values.get("I048/240", {}).get("AIRCRAFT IDENTIFICATION")
             if isinstance(callsign, str) and callsign.strip():
                 flight.callsign = callsign.strip()
+            elif is_fixed_transponder and not flight.callsign:
+                flight.callsign = FIXED_TRANSPONDER_CALLSIGN
 
     for flight in flights_by_id.values():
         flight.history.sort(
