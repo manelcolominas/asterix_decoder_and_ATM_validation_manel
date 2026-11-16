@@ -42,7 +42,6 @@ from flight_helpers import (
     airport_playback_position_visible,
     flight_is_active,
     flight_label,
-    flight_source_label,
     flight_source_visible,
     format_utc,
     playback_segment,
@@ -1320,7 +1319,6 @@ class FlightWindow(QMainWindow):
         lines = [
             flight.callsign or "Sense indicatiu",
             flight.target_id or flight.track_id,
-            flight_source_label(flight),
         ]
         playback_points = self.playback_points.get(track_id, [])
         is_active = flight_is_active(

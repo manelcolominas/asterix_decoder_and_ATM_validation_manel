@@ -13,11 +13,7 @@ def main() -> int:
     try:
         window = FlightWindow()
     except (OSError, ValueError) as error:
-        QMessageBox.critical(
-            None,
-            "Error en carregar el mapa",
-            f"No s'ha pogut llegir la cartografia local:\n{error}",
-        )
+        QMessageBox.critical(None, "Error en carregar el mapa", f"No s'ha pogut llegir la cartografia local:\n{error}")
         return 1
     window.show()
     return app.exec()

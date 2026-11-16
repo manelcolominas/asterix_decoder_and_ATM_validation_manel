@@ -116,7 +116,7 @@ def motion_detail_lines(
         "Velocitat sobre el terra: "
         + (f"{ground_speed:.1f} kt" if ground_speed is not None else "No disponible"),
         "Rumb: " + (f"{heading % 360:03.0f}°" if heading is not None else "No disponible"),
-        "Velocitat vertical: "
+        "Velocitat vertical (estimada): "
         + (
             f"{vertical_rate:+.0f} ft/min"
             if vertical_rate is not None

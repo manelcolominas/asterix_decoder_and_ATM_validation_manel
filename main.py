@@ -1151,6 +1151,7 @@ REGION_ALWAYS_KEPT = 1   # CAT048 without position (e.g. track end): kept, uncha
 REGION_INSIDE = 2        # position inside the region: kept, aircraft enters it
 REGION_OUTSIDE = 3       # position outside the region: discarded, aircraft leaves it
 REGION_NO_POSITION = 4   # no position: kept only if its aircraft is in the region
+REGION_NO_FLIGHT_LEVEL = 5  # FLIGHT LEVEL missing (NULL): discarded, state unchanged
 
 
 def classify_region_record(
@@ -1162,6 +1163,8 @@ def classify_region_record(
     # where the last two are only used for the log messages.
     if is_cat021_ground_record(category, record):
         return REGION_GROUND, None, False, None
+    if not has_flight_level(category, record):
+        return REGION_NO_FLIGHT_LEVEL, None, False, None
 
     identity_types = (
         CAT021_REGION_IDENTITY_ITEMS
@@ -1300,6 +1303,14 @@ def filter_messages_to_region(
                 )
                 discarded_record_count += 1
                 continue
+            if decision == REGION_NO_FLIGHT_LEVEL:
+                logger.debug(
+                    "DESCARTAT CAT%d, registre %d: FLIGHT LEVEL és NULL.",
+                    message.category,
+                    record_number,
+                )
+                discarded_record_count += 1
+                continue
 
             keep_record = apply_region_decision(
                 decision, aircraft_id, aircraft_in_region
@@ -1373,18 +1384,47 @@ def is_cat021_ground_record(
     )
 
 
+_FLIGHT_LEVEL_ITEMS = {
+    CategoryMessage.CAT021: DataItemType.I021_145,
+    CategoryMessage.CAT048: DataItemType.I048_090,
+}
+
+
+def has_flight_level(category: CategoryMessage, record: DataRecord) -> bool:
+    # False when the record has no numeric FLIGHT LEVEL (item I021/145 or
+    # I048/090 missing): those records show FLIGHT LEVEL = NULL and are discarded.
+    item_type = _FLIGHT_LEVEL_ITEMS.get(category)
+    if item_type is None:
+        return True
+    return any(
+        field.item.item_type is item_type
+        and any(
+            subfield.name == "FLIGHT LEVEL"
+            and isinstance(subfield.content, (int, float))
+            for subfield in field.item.content
+        )
+        for field in record.fields
+    )
+
+
 def filter_messages_on_ground(
     messages: list[AsterixMessage],
 ) -> list[AsterixMessage]:
+    # Discards the CAT021 records on the ground (GBS=1) and the records
+    # without FLIGHT LEVEL.
     filtered_messages: list[AsterixMessage] = []
     discarded_record_count = 0
+    no_flight_level_count = 0
 
     for message in messages:
-        records = [
-            record
-            for record in message.records
-            if not is_cat021_ground_record(message.category, record)
-        ]
+        records = []
+        for record in message.records:
+            if is_cat021_ground_record(message.category, record):
+                continue
+            if not has_flight_level(message.category, record):
+                no_flight_level_count += 1
+                continue
+            records.append(record)
         discarded_record_count += len(message.records) - len(records)
         if len(records) == len(message.records):
             filtered_messages.append(message)
@@ -1395,9 +1435,10 @@ def filter_messages_on_ground(
 
     if discarded_record_count:
         logger.info(
-            "Filtratge GBS completat: %d registres d'aeronau o vehicle "
-            "a terra descartats",
-            discarded_record_count,
+            "Filtratge GBS / FLIGHT LEVEL completat: %d registres d'aeronau o "
+            "vehicle a terra i %d registres amb FLIGHT LEVEL NULL descartats",
+            discarded_record_count - no_flight_level_count,
+            no_flight_level_count,
         )
     return filtered_messages
 
@@ -2924,7 +2965,140 @@ def is_cat048_mode_s_report(report_type: object) -> bool:
 RADAR_BCN_LATITUDE = 41 + 18 / 60 + 2.5284 / 3600
 RADAR_BCN_LONGITUDE = 2 + 6 / 60 + 7.4095 / 3600
 RADAR_BCN_ALTITUDE_METERS = 2.007 + 25.25
-EARTH_RADIUS_METERS = 6_371_000
+EARTH_RADIUS_METERS = 6_371_000  # Rt indicated by the course slides
+
+# WGS-84 ellipsoid, as in the EUROCONTROL GeoUtils.cs (A, B, E2).
+WGS84_A = 6378137.0
+WGS84_B = 6356752.3142
+WGS84_E2 = 0.00669437999013
+_GEO_ALMOST_ZERO = 1e-10
+_GEO_REQUIRED_PRECISION = 1e-8
+
+
+def _radar_bcn_geocentric_frame() -> tuple[float, tuple, tuple]:
+    # Constants of the BCN radar used by every conversion (GeoUtils:
+    # CalculateEarthRadius, CalculateTranslationMatrix, CalculateRotationMatrix).
+    lat = math.radians(RADAR_BCN_LATITUDE)
+    lon = math.radians(RADAR_BCN_LONGITUDE)
+    h = RADAR_BCN_ALTITUDE_METERS
+    sin_lat, cos_lat = math.sin(lat), math.cos(lat)
+    sin_lon, cos_lon = math.sin(lon), math.cos(lon)
+    # Earth radius for CalculateElevation: the course specifies Rt = 6371 km
+    # (GeoUtils.CalculateEarthRadius would use the meridian radius of curvature).
+    earth_radius = EARTH_RADIUS_METERS
+    nu = WGS84_A / math.sqrt(1 - WGS84_E2 * sin_lat**2)
+    translation = (
+        (nu + h) * cos_lat * cos_lon,
+        (nu + h) * cos_lat * sin_lon,
+        (nu * (1 - WGS84_E2) + h) * sin_lat,
+    )
+    rotation = (
+        (-sin_lon, cos_lon, 0.0),
+        (-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat),
+        (cos_lat * cos_lon, cos_lat * sin_lon, sin_lat),
+    )
+    return earth_radius, translation, rotation
+
+
+_RADAR_BCN_EARTH_RADIUS, _RADAR_BCN_TRANSLATION, _RADAR_BCN_ROTATION = (
+    _radar_bcn_geocentric_frame()
+)
+
+
+def _geocentric_to_geodesic(
+    x: float, y: float, z: float
+) -> tuple[float, float, float]:
+    # GeoUtils.change_geocentric2geodesic: returns (lat rad, lon rad, h m).
+    if abs(x) < _GEO_ALMOST_ZERO and abs(y) < _GEO_ALMOST_ZERO:
+        if abs(z) < _GEO_ALMOST_ZERO:
+            latitude = math.pi / 2.0
+        else:
+            latitude = (math.pi / 2.0) * ((z / abs(z)) + 0.5)
+        return latitude, 0.0, abs(z) - WGS84_B
+
+    d_xy = math.sqrt(x * x + y * y)
+    latitude = math.atan(
+        (z / d_xy) / (1 - (WGS84_A * WGS84_E2) / math.sqrt(d_xy * d_xy + z * z))
+    )
+    nu = WGS84_A / math.sqrt(1 - WGS84_E2 * math.sin(latitude) ** 2)
+    height = d_xy / math.cos(latitude) - nu
+
+    latitude_over = -0.1 if latitude >= 0 else 0.1
+    loop_count = 0
+    while (
+        abs(latitude - latitude_over) > _GEO_REQUIRED_PRECISION
+        and loop_count < 50
+    ):
+        loop_count += 1
+        latitude_over = latitude
+        latitude = math.atan(
+            (z * (1 + height / nu)) / (d_xy * ((1 - WGS84_E2) + height / nu))
+        )
+        nu = WGS84_A / math.sqrt(1 - WGS84_E2 * math.sin(latitude) ** 2)
+        height = d_xy / math.cos(latitude) - nu
+    return latitude, math.atan2(y, x), height
+
+
+def cat048_polar_to_wgs84_with_height(
+    rho_nm: float,
+    theta_degrees: float,
+    altitude_ft: float | None = None,
+) -> tuple[float, float, float] | None:
+    """Convert a CAT048 polar position (I048/040) to WGS-84 (lat, lon deg, h m).
+
+    Follows the EUROCONTROL GeoUtils.cs chain:
+    radar spherical (CalculateElevation) -> radar cartesian (SR7)
+    -> geocentric (SR10) -> geodesic (SR18).
+    Without a valid target altitude, assumes it is at the radar antenna height.
+    """
+    if (
+        not math.isfinite(rho_nm)
+        or rho_nm < 0
+        or not math.isfinite(theta_degrees)
+        or (altitude_ft is not None and not math.isfinite(altitude_ft))
+    ):
+        return None
+
+    rho = rho_nm * 1852.0
+    target_height = (
+        RADAR_BCN_ALTITUDE_METERS if altitude_ft is None else altitude_ft * 0.3048
+    )
+    radar_height = RADAR_BCN_ALTITUDE_METERS
+    earth_radius = _RADAR_BCN_EARTH_RADIUS
+
+    # GeoUtils.CalculateElevation
+    if rho < _GEO_ALMOST_ZERO:
+        elevation = 0.0
+    else:
+        sine = (
+            2 * earth_radius * (target_height - radar_height)
+            + target_height * target_height
+            - radar_height * radar_height
+            - rho * rho
+        ) / (2 * rho * (earth_radius + radar_height))
+        elevation = math.asin(sine) if -1.0 < sine < 1.0 else math.pi / 2.0
+
+    # GeoUtils.change_radar_spherical2radar_cartesian
+    azimuth = math.radians(theta_degrees)
+    local = (
+        rho * math.cos(elevation) * math.sin(azimuth),
+        rho * math.cos(elevation) * math.cos(azimuth),
+        rho * math.sin(elevation),
+    )
+
+    # GeoUtils.change_radar_cartesian2geocentric: R^T * local + T
+    rotation = _RADAR_BCN_ROTATION
+    translation = _RADAR_BCN_TRANSLATION
+    x, y, z = (
+        rotation[0][i] * local[0]
+        + rotation[1][i] * local[1]
+        + rotation[2][i] * local[2]
+        + translation[i]
+        for i in range(3)
+    )
+
+    latitude, longitude, height = _geocentric_to_geodesic(x, y, z)
+    return math.degrees(latitude), math.degrees(longitude), height
 
 
 def cat048_polar_to_wgs84(
@@ -2932,53 +3106,11 @@ def cat048_polar_to_wgs84(
     theta_degrees: float,
     altitude_ft: float | None = None,
 ) -> tuple[float, float] | None:
-    """Convert CAT048 slant range to WGS-84 using the BCN radar.
-
-    Without a valid target altitude, assumes it is at the radar antenna height.
-    """
-    if (
-        not math.isfinite(rho_nm)
-        or rho_nm < 0
-        or not math.isfinite(theta_degrees)
-        or (
-            altitude_ft is not None
-            and not math.isfinite(altitude_ft)
-        )
-    ):
+    """Same as cat048_polar_to_wgs84_with_height, returning only (lat, lon)."""
+    result = cat048_polar_to_wgs84_with_height(rho_nm, theta_degrees, altitude_ft)
+    if result is None:
         return None
-
-    radar_radius = EARTH_RADIUS_METERS + RADAR_BCN_ALTITUDE_METERS
-    target_radius = EARTH_RADIUS_METERS + (
-        RADAR_BCN_ALTITUDE_METERS
-        if altitude_ft is None
-        else altitude_ft * 0.3048
-    )
-    slant_range = rho_nm * 1852
-    if (
-        slant_range < abs(target_radius - radar_radius)
-        or slant_range > target_radius + radar_radius
-    ):
-        return None
-
-    cosine = (
-        radar_radius**2 + target_radius**2 - slant_range**2
-    ) / (2 * radar_radius * target_radius)
-    central_angle = math.acos(max(-1.0, min(1.0, cosine)))
-
-    latitude1 = math.radians(RADAR_BCN_LATITUDE)
-    longitude1 = math.radians(RADAR_BCN_LONGITUDE)
-    bearing = math.radians(theta_degrees)
-    latitude2 = math.asin(
-        math.sin(latitude1) * math.cos(central_angle)
-        + math.cos(latitude1) * math.sin(central_angle) * math.cos(bearing)
-    )
-    longitude2 = longitude1 + math.atan2(
-        math.sin(bearing) * math.sin(central_angle) * math.cos(latitude1),
-        math.cos(central_angle)
-        - math.sin(latitude1) * math.sin(latitude2),
-    )
-    longitude_degrees = (math.degrees(longitude2) + 540) % 360 - 180
-    return math.degrees(latitude2), longitude_degrees
+    return result[0], result[1]
 
 
 def _cat048_position(
