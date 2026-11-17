@@ -25,7 +25,7 @@ STANDARD_QNH_MAX_HPA = 1013.5
 
 # Un missatge ASTERIX: categoria, mida i registres que porta
 class AsterixMessage:
-    # ESTRATÈGIA (__slots__): en lloc del diccionari intern que Python crea per a cada objecte,
+    #     (__slots__): en lloc del diccionari intern que Python crea per a cada objecte,
     # li diem exactament quins atributs tindrà. Com que en un fitxer hi ha milions d'objectes
     # (missatges, registres, items, subcamps), això estalvia molta memòria i fa que llegir els
     # atributs sigui una mica més ràpid. Ho fem a totes les classes de dades.
@@ -47,7 +47,7 @@ class AsterixMessage:
         self.length = length
         self.records = records
 
-    # ESTRATÈGIA (__reduce__): li diem a Python com copiar l'objecte de la manera més directa
+    #     (__reduce__): li diem a Python com copiar l'objecte de la manera més directa
     # possible (classe + valors). Fa que copiar-lo o enviar-lo a un altre procés sigui més ràpid.
     def __reduce__(self):
         """
@@ -336,7 +336,7 @@ class DataItemTypeSpec:
 
 
 # Fitxa de cada Data Item: ens diu com saber quants bytes ocupa
-# ESTRATÈGIA (diccionari de fitxes): en lloc d'una cadena enorme de if/elif per a cada item,
+#     (diccionari de fitxes): en lloc d'una cadena enorme de if/elif per a cada item,
 # posem la informació en un diccionari. Buscar-hi és instantani (no depèn de quants items hi hagi)
 # i, a més, separa les DADES de l'estàndard del CODI: afegir un item nou és només afegir una línia.
 ITEM_SPECS = {
@@ -532,7 +532,7 @@ FRN_MAPS = {
 }
 
 # Els Data Items que ens demanen descodificar; la resta només els saltem
-# ESTRATÈGIA CLAU DE VELOCITAT: els items que no ens demanen NO es descodifiquen; només calculem
+#     CLAU DE VELOCITAT: els items que no ens demanen NO es descodifiquen; només calculem
 # quant ocupen per saltar-los. Descodificar és la part més lenta, així que això estalvia molt de temps.
 # És un conjunt (set) perquè comprovar si un element hi és és instantani.
 ASKED_DATA_ITEMS = {
@@ -630,7 +630,7 @@ def iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[
         - Un generador que dona (columna, posició, valor) per a cada valor.
     """
     for subfield in item.content:
-        # ESTRATÈGIA (pila en lloc de recursió): fem servir una llista com a 'pila de feina pendent' per
+        #     (pila en lloc de recursió): fem servir una llista com a 'pila de feina pendent' per
         # desplegar els diccionaris dins de diccionaris. És més ràpid que una funció que es crida a si mateixa.
         # A més, tota la funció és un generador (yield): va donant els valors d'un en un sense crear llistes grans.
         pending = [(subfield.name, subfield.content)]
@@ -646,7 +646,7 @@ def iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[
 # Tipus de valor 'simples' que van directament a una columna (no cal desplegar-los)
 # MOTIU (frozenset): comprovar si un tipus hi és és instantani, i com que mai canvia el fem 'congelat'.
 CSV_LEAF_TYPES = frozenset({int, float, str, bool, type(None), list, tuple})
-# ESTRATÈGIA (attrgetter): fa el mateix que 'lambda s: (s.pos, s.name)' però està fet en C
+#     (attrgetter): fa el mateix que 'lambda s: (s.pos, s.name)' però està fet en C
 # i va més ràpid quan s'aplica a milions de subcamps.
 SUBFIELD_POS_NAME = attrgetter("pos", "name")
 SUBFIELD_CONTENT = attrgetter("content")
@@ -984,7 +984,7 @@ def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvC
     }
     column_positions: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
     column_discovery_order: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
-    # ESTRATÈGIA (empremtes): la majoria d'items tenen sempre la mateixa forma. Guardem una 'empremta'
+    #     (empremtes): la majoria d'items tenen sempre la mateixa forma. Guardem una 'empremta'
     # de cada forma ja vista i, si es repeteix, no tornem a mirar quines columnes genera. Així no cal
     # recórrer milions d'items sencers per construir les columnes del CSV.
     seen_signatures: set[tuple] = set()
@@ -1215,7 +1215,7 @@ def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
     Outputs:
         - La llista de missatges descodificats.
     """
-    # ESTRATÈGIA (apagar el 'garbage collector'): Python, de tant en tant, s'atura a buscar objectes que
+    #     (apagar el 'garbage collector'): Python, de tant en tant, s'atura a buscar objectes que
     # ja no es fan servir. Mentre creem milions d'objectes nous això passa moltíssimes vegades i perd
     # temps sense motiu (no n'hi ha cap per esborrar). L'apaguem mentre descodifiquem i el tornem a
     # engegar al final (el 'finally' assegura que es torna a engegar encara que hi hagi un error).
@@ -1244,26 +1244,16 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
         messages: list[AsterixMessage] = []
         # MOTIU (set): hem de mirar contínuament si un avió és dins la zona; amb un conjunt és instantani.
         aircraft_in_region: set[str] = set()
-        # ESTRATÈGIA (variable local): llegir una variable local és més ràpid que una global. Dins de bucles
+        #     (variable local): llegir una variable local és més ràpid que una global. Dins de bucles
         # molt repetits copiem les globals que fem servir a variables locals.
         category_by_value = CATEGORY_BY_VALUE
         # MOTIU: la part pesada (descodificar i classificar) es fa en paral·lel, però la decisió final s'ha
         # de prendre aquí, en ordre, perquè depèn del que ha passat abans (si l'avió ja era dins la zona).
         for _, prefiltered, build_record in iter_region_chunks(data):
             for category_value, length, entries in prefiltered:
-                records = [
-                    build_record(record)
-                    for decision, aircraft_id, record in entries
-                    if apply_region_decision(
-                        decision, aircraft_id, aircraft_in_region
-                    )
-                ]
+                records = [build_record(record) for decision, aircraft_id, record in entries if apply_region_decision( decision, aircraft_id, aircraft_in_region)]
                 if records:
-                    messages.append(
-                        AsterixMessage(
-                            category_by_value[category_value], length, records
-                        )
-                    )
+                    messages.append(AsterixMessage(category_by_value[category_value], length, records))
         return messages
     finally:
         if gc_was_enabled:
@@ -1285,12 +1275,12 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
     chunk_start = 0
     offset = 0
 
-    # ESTRATÈGIA (tallar sense descodificar): per fer els trossos només llegim la capçalera de cada
+    #     (tallar sense descodificar): per fer els trossos només llegim la capçalera de cada
     # missatge (3 bytes) i saltem directament al següent. És molt ràpid i assegura que cap missatge
     # queda partit entre dos trossos.
     while offset + MIN_MESSAGE_LENGTH <= data_len:
 
-        # ESTRATÈGIA: ajuntem els 2 bytes de la mida amb un desplaçament de bits; és més ràpid que
+        #    : ajuntem els 2 bytes de la mida amb un desplaçament de bits; és més ràpid que
         # int.from_bytes per a només 2 bytes.
         length = (data[offset + 1] << 8) | data[offset + 2]
 
@@ -1476,7 +1466,7 @@ def chunk_size_for(data_len: int) -> int:
     Outputs:
         - La mida recomanada de cada tros en bytes.
     """
-    # ESTRATÈGIA (repartiment de feina): fem uns 4 trossos per nucli perquè, si un nucli acaba abans,
+    #     (repartiment de feina): fem uns 4 trossos per nucli perquè, si un nucli acaba abans,
     # pugui agafar-ne un altre i cap es quedi sense fer res. Els límits (256 KB - 4 MB) eviten trossos
     # massa petits (massa cost d'enviament) o massa grans (mal repartiment).
     workers = os.cpu_count() or 1
@@ -1484,14 +1474,14 @@ def chunk_size_for(data_len: int) -> int:
 
 
 # Taules per passar ràpidament d'un valor (número o text) al seu tipus
-# ESTRATÈGIA (diccionaris inversos): passar d'un valor al seu Enum amb un diccionari és més ràpid
+#     (diccionaris inversos): passar d'un valor al seu Enum amb un diccionari és més ràpid
 # que fer servir el constructor de l'Enum (CategoryMessage(21)) milions de vegades.
 CATEGORY_BY_VALUE = {category.value: category for category in CategoryMessage}
 ITEM_TYPE_BY_VALUE = {item_type.value: item_type for item_type in DataItemType}
 FIELD_TYPE_BY_VALUE = {field_type.value: field_type for field_type in DataFieldType}
 
 
-# ESTRATÈGIA (enviar dades simples entre processos): els processos no comparteixen memòria, així que
+#     (enviar dades simples entre processos): els processos no comparteixen memòria, així que
 # els resultats s'han de copiar. En lloc d'enviar els objectes (lent), els convertim en tuples i
 # llistes simples i els empaquetem amb 'marshal', que és el format més ràpid de Python per a dades
 # simples. Al procés principal es tornen a construir els objectes.
@@ -1600,7 +1590,7 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
             yield decode_message_chunk(chunk)
         return
 
-    # ESTRATÈGIA (paral·lelisme): cada tros es descodifica en un procés diferent, aprofitant tots els
+    #     (paral·lelisme): cada tros es descodifica en un procés diferent, aprofitant tots els
     # nuclis de l'ordinador. Fem servir processos i no fils (threads) perquè en Python els fils no poden
     # executar codi Python a la vegada. 'executor.map' retorna els resultats en el mateix ordre que els
     # trossos, així els missatges no es desordenen.
@@ -1748,12 +1738,12 @@ def decode_asterix_message(data: bytes, start: int = 0, end: int | None = None) 
 
 
 # Per a cada byte possible (0-255), els seus 7 primers bits ja separats (l'últim és el FX)
-# ESTRATÈGIA (taula precalculada): en lloc de separar els bits de cada byte cada vegada, ho fem
+#     (taula precalculada): en lloc de separar els bits de cada byte cada vegada, ho fem
 # una sola vegada per als 256 bytes possibles. Després només cal consultar FSPEC_BITS[byte].
 FSPEC_BITS = tuple(tuple((octet >> bit) & 1 for bit in range(7, 0, -1)) for octet in range(256))
 
 # Aquí guardem les taules de get_dispatch perquè només es facin una vegada
-# ESTRATÈGIA (memòria cau / cache): una cosa cara de calcular es calcula una vegada i es guarda.
+#     (memòria cau / cache): una cosa cara de calcular es calcula una vegada i es guarda.
 DISPATCH_CACHE: dict = {}
 
 
@@ -1822,7 +1812,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
 
-    # ESTRATÈGIA CLAU (taula de consulta del FSPEC): per a cada byte del FSPEC i cada valor possible
+    #     CLAU (taula de consulta del FSPEC): per a cada byte del FSPEC i cada valor possible
     # (0-255) guardem directament la llista d'items que hi ha i com llegir-los. Així, per a cada
     # registre, en lloc de mirar bit a bit i buscar a diversos diccionaris, fem una sola consulta.
     # Fem servir tuples (no llistes) perquè no canvien i són més ràpides i lleugeres.
@@ -1888,10 +1878,10 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
                 break
 
         fields: list[DataField] = []
-        # ESTRATÈGIA: guardem el mètode 'append' en una variable per no haver-lo de buscar cada vegada.
+        #    : guardem el mètode 'append' en una variable per no haver-lo de buscar cada vegada.
         append_field = fields.append
         for _, field_type, fixed_length, end_fn, end_param, decode_fn in present:
-            # ESTRATÈGIA (camí ràpid): la majoria d'items són de mida fixa; en aquest cas només sumem la mida
+            #     (camí ràpid): la majoria d'items són de mida fixa; en aquest cas només sumem la mida
             # sense cridar cap funció. Per als altres formats cridem la funció que sap on acaben.
             if fixed_length is not None:
                 item_end = offset + fixed_length
@@ -1950,7 +1940,7 @@ def repetitive_item_end(data: bytes, offset: int, end: int, repetition_size: int
     return offset + 1 + data[offset] * repetition_size
 
 
-# ESTRATÈGIA (taula precalculada): igual que amb el FSPEC, calculem per endavant quant ocupen els
+#     (taula precalculada): igual que amb el FSPEC, calculem per endavant quant ocupen els
 # subcamps per a cada byte de presència possible, i després només cal consultar la taula.
 def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
     """
@@ -2108,7 +2098,7 @@ def compound_variable_item_end(data: bytes, offset: int, end: int, param: tuple[
 ######################  CAT021
 
 # Taula de lletres de 6 bits que fan servir els callsigns (cada número és una lletra)
-# ESTRATÈGIA: per convertir els números de 6 bits en lletres només cal mirar la posició dins
+#    : per convertir els números de 6 bits en lletres només cal mirar la posició dins
 # d'aquest text (molt més ràpid que fer una cadena d'if o calcular el caràcter).
 IA5_6BIT_CHARACTERS = (
     "?ABCDEFGHIJKLMNO"
@@ -2317,7 +2307,7 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
 
 # Zeros que afegim al final del REF: és més llarg que tots els subcamps junts, així no ens
 # sortim mai de les dades encara que vinguin curtes.
-# ESTRATÈGIA (farciment): així no cal comprovar a cada pas si ens sortim de les dades. Al final
+#     (farciment): així no cal comprovar a cada pas si ens sortim de les dades. Al final
 # es mira una sola vegada si hem llegit més del compte (i llavors es descarta).
 REF_PADDING = bytes(64)
 
@@ -3218,7 +3208,7 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
 
             # Cada BDS té les seves columnes: el 4,0 a partir de la 400, el 5,0 de la 500 i el 6,0 de la 600.
             for subfield in bds_subfields:
-                # ESTRATÈGIA: sumant 400/500/600 segons el BDS, cada dada té sempre la mateixa posició i per tant
+                #    : sumant 400/500/600 segons el BDS, cada dada té sempre la mateixa posició i per tant
                 # la mateixa columna al CSV, vingui en l'ordre que vingui.
                 subfield.pos += bds1 * 100
                 subfields.append(subfield)
@@ -3472,7 +3462,7 @@ def radar_bcn_geocentric_frame() -> tuple[float, tuple, tuple]:
 
 
 # Ho calculem una sola vegada en arrencar, perquè el radar no es mou
-# ESTRATÈGIA: senos, cosinus i matrius del radar es calculen una sola vegada en lloc de fer-ho per
+#    : senos, cosinus i matrius del radar es calculen una sola vegada en lloc de fer-ho per
 # a cada detecció (que en són milions).
 RADAR_BCN_EARTH_RADIUS, RADAR_BCN_TRANSLATION, RADAR_BCN_ROTATION = (radar_bcn_geocentric_frame())
 
@@ -3619,7 +3609,7 @@ def cat048_position(items: dict[DataItemType, DataItem]) -> tuple[float, float] 
 
 
 # Items que necessitem per saber qui és l'avió i on és (CAT021)
-# ESTRATÈGIA: per classificar un registre només ens interessen uns quants items, així només posem
+#    : per classificar un registre només ens interessen uns quants items, així només posem
 # aquests al diccionari en lloc de tots.
 CAT021_REGION_IDENTITY_ITEMS = frozenset(
     {
@@ -3847,7 +3837,7 @@ def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
 
 # Cada funció de descodificació necessita saber el seu tipus d'item. Amb partial li
 # deixem posat per endavant, així després només cal cridar decoder(data).
-# ESTRATÈGIA (diccionari de funcions): cada item té la seva funció de descodificació i la trobem
+#     (diccionari de funcions): cada item té la seva funció de descodificació i la trobem
 # amb una sola consulta. A més, es guarda dins la taula del FSPEC, així que ni tan sols cal buscar-la.
 CAT021_ITEM_DECODERS = {
     DataItemType.I021_010: partial(decode_data_item_I021_010, DataItemType.I021_010),
