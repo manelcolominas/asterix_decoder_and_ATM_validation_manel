@@ -5,14 +5,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
 from flight import build_flights
-from main import (
-    AsterixMessage,
+from asterix_decoder import AsterixMessage, run_pipeline
+from csv_export import (
     CsvColumn,
     export_asterix_messages_csv,
     get_asterix_csv_columns,
-    run_pipeline,
 )
 
 

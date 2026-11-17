@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
-from main import (
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
+from asterix_decoder import (
     CategoryMessage,
     DataRecord,
     calculate_qnh_corrected_altitude,

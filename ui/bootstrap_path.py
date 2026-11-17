@@ -1,4 +1,4 @@
-"""Make the project root (parent of this folder) importable, so `main` can be found."""
+"""Make the project root (parent of this folder) importable, so `asterix_decoder` and `csv_export` can be found."""
 import sys
 from pathlib import Path
 

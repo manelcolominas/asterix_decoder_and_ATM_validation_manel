@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
+import re
 from bisect import bisect_right
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QSettings, QThread, QTimer, Qt, Slot
@@ -35,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
 from constants import WORLD_IMAGERY_ATTRIBUTION
 from flight import Flight, TrackPoint
 from flight_helpers import (
@@ -48,7 +50,10 @@ from flight_helpers import (
     valid_history,
 )
 from flight_map import FlightMap
-from messages_table import AsterixMessagesTableModel, filter_asterix_messages
+from messages_table import (
+    AsterixMessagesTableModel,
+    filter_numbered_asterix_messages,
+)
 from track_utils import (
     interpolate_track_point,
     motion_detail_lines,
@@ -57,7 +62,8 @@ from track_utils import (
     with_estimated_track_motion,
 )
 from workers import AsterixCsvWorker, AsterixDecodeWorker
-from main import AsterixMessage, CategoryMessage, CsvColumn
+from asterix_decoder import AsterixMessage, CategoryMessage
+from csv_export import CsvColumn
 
 
 class FlightWindow(QMainWindow):
@@ -594,12 +600,12 @@ class FlightWindow(QMainWindow):
         self.content_tabs.setCurrentIndex(1)
 
     def refresh_asterix_messages_view(self) -> None:
-        messages = self.filtered_asterix_messages()
+        messages, message_numbers = self.filtered_numbered_asterix_messages()
         self.asterix_messages_count.setText(
             f"Missatges mostrats: {len(messages)} / {len(self.asterix_messages)}"
         )
         model = AsterixMessagesTableModel(
-            messages, self.asterix_columns, self.asterix_table
+            messages, message_numbers, self.asterix_columns, self.asterix_table
         )
         self.asterix_table.setModel(model)
         if self.asterix_table_model is not None:
@@ -610,13 +616,18 @@ class FlightWindow(QMainWindow):
         )
 
     def filtered_asterix_messages(self) -> list[AsterixMessage]:
+        return self.filtered_numbered_asterix_messages()[0]
+
+    def filtered_numbered_asterix_messages(
+        self,
+    ) -> tuple[list[AsterixMessage], Sequence[int]]:
         categories = {
             category
             for category, checkbox in self.asterix_category_filters.items()
             if checkbox.isChecked()
         }
         type_filters = self.asterix_report_type_filters
-        return filter_asterix_messages(
+        return filter_numbered_asterix_messages(
             self.asterix_messages,
             categories,
             show_pure_blanc=type_filters["show_pure_blanc"].isChecked(),
@@ -634,6 +645,36 @@ class FlightWindow(QMainWindow):
             opposite_checkbox.blockSignals(False)
         self.refresh_asterix_messages_view()
 
+    def csv_filters_suffix(self) -> str:
+        """Retorna un sufix per al nom del CSV amb els filtres aplicats."""
+        parts: list[str] = []
+        if self.filter_to_region:
+            parts.append("regio")
+        parts.extend(
+            category.name
+            for category, checkbox in self.asterix_category_filters.items()
+            if checkbox.isChecked()
+        )
+        type_labels = {
+            "show_pure_blanc": "nomes-blancs-purs",
+            "show_fixed_transponder": "nomes-transponder-fix",
+            "hide_pure_blanc": "sense-blancs-purs",
+            "hide_fixed_transponder": "sense-transponder-fix",
+        }
+        parts.extend(
+            label
+            for key, label in type_labels.items()
+            if self.asterix_report_type_filters[key].isChecked()
+        )
+        target_identification = re.sub(
+            r"[^A-Za-z0-9-]+",
+            "-",
+            self.asterix_target_identification_filter.text().strip(),
+        ).strip("-")
+        if target_identification:
+            parts.append(f"TI-{target_identification}")
+        return "".join(f"_{part}" for part in parts)
+
     def export_csv(self) -> None:
         messages = self.filtered_asterix_messages()
         if not messages:
@@ -641,7 +682,7 @@ class FlightWindow(QMainWindow):
 
         default_file_name = (
             f"{Path(self.selected_file_names[0]).stem}"
-            "_missatges_decodificats.csv"
+            f"_missatges_decodificats{self.csv_filters_suffix()}.csv"
         )
         file_name, _ = QFileDialog.getSaveFileName(
             self,

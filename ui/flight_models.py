@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
-from main import CategoryMessage
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
+from asterix_decoder import CategoryMessage
 
 
 @dataclass

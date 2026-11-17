@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
 )
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
 from aircraft_assets import aircraft_svg_path
 from constants import (
     BCN_AIRPORT_VIEW_CENTER,

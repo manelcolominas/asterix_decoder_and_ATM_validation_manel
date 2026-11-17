@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
 from flight_extractors import (
     get_altitude,
     get_ground_speed,
@@ -15,7 +15,7 @@ from flight_extractors import (
     get_vertical_rate,
 )
 from flight_models import Flight, TrackPoint
-from main import (
+from asterix_decoder import (
     AsterixMessage,
     CategoryMessage,
     cat048_polar_to_wgs84,

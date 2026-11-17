@@ -5,11 +5,11 @@ from bisect import bisect_right
 
 from PySide6.QtGui import QColor
 
-import bootstrap_path  # noqa: F401  (makes `main` importable)
+import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` importable)
 from constants import COLORS
 from flight import Flight, TrackPoint
 from track_utils import track_points_discontinuous
-from main import CategoryMessage, is_inside_region
+from asterix_decoder import CategoryMessage, is_inside_region
 
 
 # Runway centerlines are from OpenStreetMap contributors (ODbL).
