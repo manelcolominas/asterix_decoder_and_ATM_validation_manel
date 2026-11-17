@@ -18,11 +18,17 @@ from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 
 
+# Pressió estàndard (hPa) i el marge dins del qual la considerem estàndard
 STANDARD_QNH_HPA = 1013.25
 STANDARD_QNH_MIN_HPA = 1013.0
 STANDARD_QNH_MAX_HPA = 1013.5
 
+# Un missatge ASTERIX: categoria, mida i registres que porta
 class AsterixMessage:
+    # ESTRATÈGIA (__slots__): en lloc del diccionari intern que Python crea per a cada objecte,
+    # li diem exactament quins atributs tindrà. Com que en un fitxer hi ha milions d'objectes
+    # (missatges, registres, items, subcamps), això estalvia molta memòria i fa que llegir els
+    # atributs sigui una mica més ràpid. Ho fem a totes les classes de dades.
     __slots__ = ("category", "length", "records")
 
     def __init__(self,category: CategoryMessage,length: int,records: list[DataRecord]):
@@ -41,6 +47,8 @@ class AsterixMessage:
         self.length = length
         self.records = records
 
+    # ESTRATÈGIA (__reduce__): li diem a Python com copiar l'objecte de la manera més directa
+    # possible (classe + valors). Fa que copiar-lo o enviar-lo a un altre procés sigui més ràpid.
     def __reduce__(self):
         """
         Explica a Python com 'empaquetar' aquest missatge per poder-lo copiar o enviar a un altre procés (per exemple quan es descodifica en paral·lel).
@@ -54,11 +62,15 @@ class AsterixMessage:
         return AsterixMessage, (self.category, self.length, self.records)
 
 
+# Les dues categories que sabem llegir
+# MOTIU (IntEnum): com que és un enter, es pot comparar directament amb el primer byte del
+# missatge (21 o 48) sense haver de fer cap conversió.
 class CategoryMessage(IntEnum):
     CAT021 = 21
     CAT048 = 48
 
 
+# Un registre: la informació d'un avió dins d'un missatge
 class DataRecord:
     __slots__ = ("fspec", "fields")
 
@@ -89,6 +101,7 @@ class DataRecord:
         return DataRecord, (self.fspec, self.fields)
 
 
+# Un Data Item: un bloc d'informació (posició, altitud...) amb els seus subcamps
 class DataItem:
     __slots__ = ("item_type", "content")
 
@@ -119,6 +132,7 @@ class DataItem:
         return DataItem, (self.item_type, self.content)
 
 
+# Un Data Item juntament amb el seu tipus de format
 class DataField:
     __slots__ = ("item", "field_type")
 
@@ -149,6 +163,7 @@ class DataField:
         return DataField, (self.item, self.field_type)
 
 
+# Els diferents formats que pot tenir un Data Item (afecta com sabem quant ocupa)
 class DataFieldType(Enum):
     FIXED = "fixed"
     EXTENDED = "extended"
@@ -157,6 +172,9 @@ class DataFieldType(Enum):
     LENGTH_INDICATED= "length_indicated"
 
 
+# Llista de tots els Data Items que coneixem de CAT021 i CAT048
+# MOTIU (str + Enum): cada item és alhora un text ('I048/040'), així es pot escriure tal qual
+# al CSV i comparar amb textos, però tenim l'avantatge d'una llista tancada (no hi ha errors de tecleig).
 class DataItemType(str, Enum):
     I021_010 = "I021/010"
     I021_040 = "I021/040"
@@ -168,7 +186,7 @@ class DataItemType(str, Enum):
     I021_170 = "I021/170"
     I021_REF = "I021/REF"
 
-    # NOT ASKED DataItem's for CAT021
+    # Data Items de CAT021 que no ens demanen descodificar (només cal saber quant ocupen per saltar-los)
 
     I021_161 = "I021/161"
     I021_015 = "I021/015"
@@ -207,7 +225,7 @@ class DataItemType(str, Enum):
     I021_SPF = "I021/SPF"
 
 
-    # CAT048 DataItem's
+    # Data Items de CAT048 que sí que descodifiquem
     I048_010 = "I048/010"
     I048_140 = "I048/140"
     I048_020 = "I048/020"
@@ -223,7 +241,7 @@ class DataItemType(str, Enum):
     I048_170 = "I048/170"
     I048_230 = "I048/230"
 
-    # NOT ASKED DataItem's for CAT048
+    # Data Items de CAT048 que no ens demanen (només els saltem)
 
     I048_042 = "I048/042"
     I048_210 = "I048/210"
@@ -241,13 +259,17 @@ class DataItemType(str, Enum):
     RE_DATA_ITEM = "RE_DATA_ITEM"
 
 
+# Una columna del CSV es defineix per (categoria, item, nom del subcamp)
 CsvColumn = tuple[CategoryMessage | None, DataItemType | None, str]
+# Items de CAT021 i CAT048 que volen dir el mateix i comparteixen columna al CSV
 COMMON_CSV_DATA_ITEM_PAIRS = (
     (
         (CategoryMessage.CAT021, DataItemType.I021_010),
         (CategoryMessage.CAT048, DataItemType.I048_010),
     ),
 )
+
+# Columnes extra del final del CSV amb la posició calculada de l'avió
 WGS84_CSV_COLUMNS: tuple[CsvColumn, ...] = (
     (None, None, "LATITUDE"),
     (None, None, "LONGITUDE"),
@@ -255,6 +277,7 @@ WGS84_CSV_COLUMNS: tuple[CsvColumn, ...] = (
 )
 
 
+# Un subcamp: la dada més petita (nom + valor)
 class DataItemSubfield:
     __slots__ = ("pos","name", "content")
 
@@ -271,7 +294,7 @@ class DataItemSubfield:
             - Res (només omple l'objecte).
         """
         self.pos = pos
-        self.name = name # Name of the subfield, e.g. "X", "Y", "Z", "SIC", "SAC", etc.
+        self.name = name # Nom del subcamp, per exemple "SAC", "SIC", "LATITUDE"...
         self.content = content
 
     def __reduce__(self):
@@ -287,6 +310,7 @@ class DataItemSubfield:
         return DataItemSubfield, (self.pos, self.name, self.content)
 
 
+# La 'fitxa' d'un Data Item: quin format té i quant ocupa
 class DataItemTypeSpec:
     def __init__(self, field_type: DataFieldType, length: int | None = None, repetition_size: int | None = None, subfield_lengths: tuple[int, ...] = (), max_octets: int | None = None, subfield_formats: tuple[tuple[DataFieldType, int | None], ...] | None = None):
         """
@@ -311,8 +335,12 @@ class DataItemTypeSpec:
         self.subfield_formats = subfield_formats
 
 
+# Fitxa de cada Data Item: ens diu com saber quants bytes ocupa
+# ESTRATÈGIA (diccionari de fitxes): en lloc d'una cadena enorme de if/elif per a cada item,
+# posem la informació en un diccionari. Buscar-hi és instantani (no depèn de quants items hi hagi)
+# i, a més, separa les DADES de l'estàndard del CODI: afegir un item nou és només afegir una línia.
 ITEM_SPECS = {
-    # CAT021 ASKED DataItem's
+    # CAT021: items que sí que descodifiquem
     DataItemType.I021_010: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_040: DataItemTypeSpec(field_type=DataFieldType.EXTENDED),
     DataItemType.I021_070: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
@@ -323,7 +351,7 @@ ITEM_SPECS = {
     DataItemType.I021_170: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=6),
     DataItemType.I021_REF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
-    # CAT021 no ASKED DataItem's
+    # CAT021: items que només saltem
     DataItemType.I021_161: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_015: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I021_071: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=3),
@@ -356,12 +384,12 @@ ITEM_SPECS = {
 
     DataItemType.I021_146: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I021_148: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-    # Trajectory Intent: #1 TIS (extended 1+), #2 TID (repetitive 1 + N*15)
+    # Trajectory Intent: el subcamp 1 (TIS) és estès i el 2 (TID) és repetitiu de 15 bytes cada cop
     DataItemType.I021_110: DataItemTypeSpec(field_type=DataFieldType.COMPOUND,subfield_formats=((DataFieldType.EXTENDED, None),(DataFieldType.REPETITIVE, 15))),
     DataItemType.I021_016: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
 
     DataItemType.I021_008: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
-    # At most 2 octets
+    # Com a màxim ocupa 2 bytes
     DataItemType.I021_271: DataItemTypeSpec(field_type=DataFieldType.EXTENDED, max_octets=2),
     DataItemType.I021_132: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=1),
     DataItemType.I021_250: DataItemTypeSpec(field_type=DataFieldType.REPETITIVE, repetition_size=8),
@@ -371,7 +399,7 @@ ITEM_SPECS = {
     DataItemType.I021_295: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_lengths=(1,)*23),
     DataItemType.I021_SPF: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 
-    # CAT048 ASKED DataItem's
+    # CAT048: items que sí que descodifiquem
     DataItemType.I048_010: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
     DataItemType.I048_140: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=3),
     DataItemType.I048_020: DataItemTypeSpec(field_type=DataFieldType.EXTENDED),
@@ -389,7 +417,7 @@ ITEM_SPECS = {
     DataItemType.I048_200: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
     DataItemType.I048_230: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
 
-    # CAT048 no ASKED DataItem's
+    # CAT048: items que només saltem
     DataItemType.I048_042: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
     
     DataItemType.I048_210: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
@@ -398,7 +426,7 @@ ITEM_SPECS = {
 
     DataItemType.I048_100: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=4),
     DataItemType.I048_110: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=2),
-    # Radial Doppler Speed: #1 CAL (fixed 2), #2 RDS (repetitive 1 + N*6)
+    # Radial Doppler Speed: el subcamp 1 (CAL) és fix de 2 bytes i el 2 (RDS) és repetitiu de 6 bytes cada cop
     DataItemType.I048_120: DataItemTypeSpec(field_type=DataFieldType.COMPOUND, subfield_formats=((DataFieldType.FIXED, 2),(DataFieldType.REPETITIVE, 6))),
     DataItemType.I048_260: DataItemTypeSpec(field_type=DataFieldType.FIXED, length=7),
 
@@ -411,6 +439,9 @@ ITEM_SPECS = {
     DataItemType.RE_DATA_ITEM: DataItemTypeSpec(field_type=DataFieldType.LENGTH_INDICATED),
 }
 
+# Per a cada categoria, quin Data Item correspon a cada bit del FSPEC (FRN = número de bit)
+# MOTIU (diccionari): és la traducció directa de la taula UAP de l'estàndard. Amb un diccionari
+# passem del número de bit del FSPEC a l'item en un sol pas.
 FRN_MAPS = {
     CategoryMessage.CAT021: {
         1: DataItemType.I021_010,
@@ -500,6 +531,10 @@ FRN_MAPS = {
     }
 }
 
+# Els Data Items que ens demanen descodificar; la resta només els saltem
+# ESTRATÈGIA CLAU DE VELOCITAT: els items que no ens demanen NO es descodifiquen; només calculem
+# quant ocupen per saltar-los. Descodificar és la part més lenta, així que això estalvia molt de temps.
+# És un conjunt (set) perquè comprovar si un element hi és és instantani.
 ASKED_DATA_ITEMS = {
     DataItemType.I021_010,
     DataItemType.I021_040,
@@ -538,9 +573,9 @@ def run_app():
     Outputs:
         - La llista de missatges ASTERIX descodificats.
     """
-    # binary_file_path = Path("inputs") / "asterix_radar.ast" # cat048
-    # binary_file_path = Path("inputs") / "asterix_adsb.ast" # cat021
-    binary_file_path = Path("inputs") / "asterix_combinado.ast" # cat048 + cat021
+    # binary_file_path = Path("inputs") / "asterix_radar.ast" # només radar (CAT048)
+    # binary_file_path = Path("inputs") / "asterix_adsb.ast" # només ADS-B (CAT021)
+    binary_file_path = Path("inputs") / "asterix_combinado.ast" # radar i ADS-B junts (CAT048 + CAT021)
     asterix_messages = run_pipeline(binary_file_path)
     return asterix_messages
 
@@ -557,9 +592,9 @@ def run_pipeline(binary_file_path: Path, filter_to_region: bool = False) -> list
         - La llista de missatges ASTERIX ja processats.
     """
     data = read_asterix_messages_bytes(binary_file_path)
-    # Records of aircraft/vehicles on the ground (CAT021 GBS=1) are discarded
-    # exactly once: the region filter already drops them before they can update
-    # the region state, so only the unfiltered path needs filter_messages_on_ground.
+    # Els avions/vehicles que són a terra (CAT021 amb GBS = 1) es treuen només una vegada:
+    # si filtrem per zona, el filtre ja els treu ell mateix, així que només cal
+    # cridar filter_messages_on_ground quan no filtrem per zona.
     if filter_to_region:
         asterix_messages = decode_asterix_messages_in_region(data)
     else:
@@ -595,6 +630,9 @@ def iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[
         - Un generador que dona (columna, posició, valor) per a cada valor.
     """
     for subfield in item.content:
+        # ESTRATÈGIA (pila en lloc de recursió): fem servir una llista com a 'pila de feina pendent' per
+        # desplegar els diccionaris dins de diccionaris. És més ràpid que una funció que es crida a si mateixa.
+        # A més, tota la funció és un generador (yield): va donant els valors d'un en un sense crear llistes grans.
         pending = [(subfield.name, subfield.content)]
         while pending:
             name, content = pending.pop()
@@ -605,7 +643,11 @@ def iter_item_csv_values(category: CategoryMessage, item: DataItem) -> Iterator[
                 yield column, subfield.pos, content
 
 
+# Tipus de valor 'simples' que van directament a una columna (no cal desplegar-los)
+# MOTIU (frozenset): comprovar si un tipus hi és és instantani, i com que mai canvia el fem 'congelat'.
 CSV_LEAF_TYPES = frozenset({int, float, str, bool, type(None), list, tuple})
+# ESTRATÈGIA (attrgetter): fa el mateix que 'lambda s: (s.pos, s.name)' però està fet en C
+# i va més ràpid quan s'aplica a milions de subcamps.
 SUBFIELD_POS_NAME = attrgetter("pos", "name")
 SUBFIELD_CONTENT = attrgetter("content")
 
@@ -643,9 +685,10 @@ def csv_item_signature(category: CategoryMessage, item: DataItem) -> tuple:
     return signature
 
 
-# Text shown in the CSV / messages table for coded subfield values, taken
-# literally from CAT048 v1.31. Only the display changes: the decoded content
-# stays numeric because the filters compare those numbers (TYP, RAB, V, G...).
+# Textos que es mostren al CSV i a la taula en lloc dels codis numèrics (copiats
+# tal qual del document CAT048 v1.31). Només canvia el que es veu: per dins el
+# valor continua sent un número, perquè els filtres comparen aquests números (TYP, RAB, V, G...).
+# Textos que es repeteixen a molts subcamps
 NO_YES = {0: "No", 1: "Yes"}
 EP_VAL = {
     0: "{0} not populated",
@@ -653,8 +696,10 @@ EP_VAL = {
     2: "{0} populated, not available",
     3: "{0} populated, available",
 }
+# MOTIU (diccionari amb clau (item, subcamp)): trobar el text d'un codi és un sol pas, i així
+# el valor intern es queda numèric i el text només es posa a l'hora de mostrar-lo.
 CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
-    # I048/020 Target Report Descriptor
+    # I048/020: tipus de detecció
     (DataItemType.I048_020, "TYP"): {
         0: "No detection", 
         1: "Single PSR detection", 
@@ -699,7 +744,7 @@ CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
     (DataItemType.I048_020, "ADSB"): {k: v.format("ADSB") for k, v in EP_VAL.items()},
     (DataItemType.I048_020, "SCN"): {k: v.format("SCN") for k, v in EP_VAL.items()},
     (DataItemType.I048_020, "PAI"): {k: v.format("PAI") for k, v in EP_VAL.items()},
-    # I048/070 Mode-3/A Code in Octal Representation
+    # I048/070: codi Mode 3/A (squawk)
     (DataItemType.I048_070, "V"): {
         0: "Code validated",
         1: "Code not validated"},
@@ -709,7 +754,7 @@ CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
     (DataItemType.I048_070, "L"): {
         0: "Mode-3/A code derived from the reply of the transponder",
         1: "Mode-3/A code not extracted during the last scan"},
-    # I048/170 Track Status
+    # I048/170: estat de la pista
     (DataItemType.I048_170, "CNF"): {
         0: "Confirmed Track",
         1: "Tentative Track"},
@@ -743,7 +788,7 @@ CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
         0: "Tracking performed in 'Radar Plane' (no slant range correction nor stereographical projection)",
         1: "Slant range correction and projection to a 2D reference plane tangential to the earth model at the radar site",
     },
-    # I048/230 Communications/ACAS Capability and Flight Status
+    # I048/230: capacitats de comunicació i estat de vol
     (DataItemType.I048_230, "COM"): {
         0: "No communications capability (surveillance only)",
         1: "Comm. A and Comm. B capability",
@@ -770,7 +815,7 @@ CSV_VALUE_LABELS: dict[tuple[DataItemType, str], dict[int, str]] = {
     (DataItemType.I048_230, "AIC"): NO_YES,
 }
 
-# Time-of-day columns (seconds since midnight UTC), shown as hh:mm:ss.sss.
+# Columnes que són una hora (segons des de mitjanit UTC); es mostren com hh:mm:ss.sss.
 CSV_TIME_COLUMNS = frozenset({
     (DataItemType.I021_073, "TIME OF MESSAGE RECEPTION"),
     (DataItemType.I048_140, "ABSOLUTE TIMESTAMPING"),
@@ -806,7 +851,7 @@ def display_value(item_type: DataItemType, subfield_name: str, value: Any) -> An
     Outputs:
         - El valor tal com s'ha de mostrar (text o el mateix valor si no cal canviar-lo).
     """
-    # Value as shown to the user: coded values as their text, times as hh:mm:ss.
+    # Valor tal com el veu l'usuari: els codis passen a text i les hores a hh:mm:ss.
     labels = CSV_VALUE_LABELS.get((item_type, subfield_name))
     if labels is not None and isinstance(value, int):
         return labels.get(value, value)
@@ -853,8 +898,8 @@ def common_csv_item_pair(category: CategoryMessage | None, item_type: DataItemTy
     return None
 
 
-# Items that carry the time of a record, in order of preference, with the
-# subfield holding it. CAT021: time of reception of the position (073).
+# D'on traiem l'hora de cada registre (item i subcamp), per ordre de preferència.
+# CAT021: hora de recepció de la posició (073). CAT048: hora del radar (140).
 RECORD_TIME_ITEMS: dict[CategoryMessage, tuple[tuple[str, str], ...]] = {
     CategoryMessage.CAT021: (("I021/073", "TIME OF MESSAGE RECEPTION"),),
     CategoryMessage.CAT048: (("I048/140", "ABSOLUTE TIMESTAMPING"),),
@@ -939,6 +984,9 @@ def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvC
     }
     column_positions: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
     column_discovery_order: dict[tuple[CategoryMessage, DataItemType, str], int] = {}
+    # ESTRATÈGIA (empremtes): la majoria d'items tenen sempre la mateixa forma. Guardem una 'empremta'
+    # de cada forma ja vista i, si es repeteix, no tornem a mirar quines columnes genera. Així no cal
+    # recórrer milions d'items sencers per construir les columnes del CSV.
     seen_signatures: set[tuple] = set()
     for message in asterix_messages:
         category = message.category
@@ -1133,12 +1181,15 @@ def export_asterix_messages_csv(asterix_messages: list[AsterixMessage], csv_path
     """
     if columns is None:
         columns = get_asterix_csv_columns(asterix_messages)
+    # MOTIU: 'utf-8-sig' afegeix una marca al principi perquè l'Excel llegeixi bé els accents, i fem
+    # servir ';' com a separador perquè la coma ja la fem servir per als decimals.
     with csv_path.open("w", newline="", encoding="utf-8-sig") as csv_file:
         writer = csv.writer(csv_file, delimiter=";")
         writer.writerows(get_asterix_csv_header_rows(columns))
 
         for message in asterix_messages:
             writer.writerow(format_asterix_csv_row(message, columns))
+
 
 def read_asterix_messages_bytes(binary_file_path: Path) -> bytes:
     """
@@ -1164,6 +1215,10 @@ def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
     Outputs:
         - La llista de missatges descodificats.
     """
+    # ESTRATÈGIA (apagar el 'garbage collector'): Python, de tant en tant, s'atura a buscar objectes que
+    # ja no es fan servir. Mentre creem milions d'objectes nous això passa moltíssimes vegades i perd
+    # temps sense motiu (no n'hi ha cap per esborrar). L'apaguem mentre descodifiquem i el tornem a
+    # engegar al final (el 'finally' assegura que es torna a engegar encara que hi hagi un error).
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
@@ -1187,8 +1242,13 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     gc.disable()
     try:
         messages: list[AsterixMessage] = []
+        # MOTIU (set): hem de mirar contínuament si un avió és dins la zona; amb un conjunt és instantani.
         aircraft_in_region: set[str] = set()
+        # ESTRATÈGIA (variable local): llegir una variable local és més ràpid que una global. Dins de bucles
+        # molt repetits copiem les globals que fem servir a variables locals.
         category_by_value = CATEGORY_BY_VALUE
+        # MOTIU: la part pesada (descodificar i classificar) es fa en paral·lel, però la decisió final s'ha
+        # de prendre aquí, en ordre, perquè depèn del que ha passat abans (si l'avió ja era dins la zona).
         for _, prefiltered, build_record in iter_region_chunks(data):
             for category_value, length, entries in prefiltered:
                 records = [
@@ -1225,12 +1285,17 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
     chunk_start = 0
     offset = 0
 
+    # ESTRATÈGIA (tallar sense descodificar): per fer els trossos només llegim la capçalera de cada
+    # missatge (3 bytes) i saltem directament al següent. És molt ràpid i assegura que cap missatge
+    # queda partit entre dos trossos.
     while offset + MIN_MESSAGE_LENGTH <= data_len:
 
+        # ESTRATÈGIA: ajuntem els 2 bytes de la mida amb un desplaçament de bits; és més ràpid que
+        # int.from_bytes per a només 2 bytes.
         length = (data[offset + 1] << 8) | data[offset + 2]
 
         if length < MIN_MESSAGE_LENGTH or offset + length > data_len:
-            # Longitud invàlida o missatge truncat: s'ignora i s'atura la lectura.
+            # Si la mida no té sentit o el missatge està tallat, parem de llegir aquí.
             break
 
         offset += length
@@ -1239,7 +1304,7 @@ def iter_asterix_chunks(data: bytes, chunk_size: int = 1 << 20) -> Iterator[byte
             yield data[chunk_start:offset]
             chunk_start = offset
 
-    # Només els missatges vàlids; el que queda a partir de `offset` s'ignora.
+    # Enviem l'últim tros amb els missatges bons; el que quedi després d'`offset` (trencat) s'ignora.
     if chunk_start < offset:
         yield data[chunk_start:offset]
 
@@ -1263,15 +1328,15 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
         while offset + MIN_MESSAGE_LENGTH <= chunk_len:
             length = (chunk[offset + 1] << 8) | chunk[offset + 2]
             if length < MIN_MESSAGE_LENGTH or offset + length > chunk_len:
-                # Longitud invàlida o missatge truncat: s'ignora i s'atura la lectura.
+                # Si la mida no té sentit o el missatge està tallat, parem de llegir aquí.
                 break
             end = offset + length
             category = chunk[offset]
+            # Les categories que no coneixem se salten sense llegir-les.
             if category in CATEGORY_VALUES:
-                # None: an FRN or subfield without a definition, so the rest of
-                # the message cannot be read and it is skipped. A message left
-                # without records (its first record was discarded) carries no
-                # data either: drop it.
+                # Si retorna None és que hi ha algun item desconegut i no sabem com seguir llegint,
+                # així que saltem el missatge. Si el missatge s'ha quedat sense registres tampoc
+                # serveix de res i també el descartem.
                 message = decode_asterix_message(chunk, offset, end)
                 if message is not None and message.records:
                     messages.append(message)
@@ -1282,6 +1347,8 @@ def decode_message_chunk(chunk: bytes) -> list[AsterixMessage]:
             gc.enable()
 
 
+# Possibles decisions del filtre de zona per a cada registre
+# MOTIU (números en lloc de textos): són més petits i ràpids de comparar i d'enviar entre processos.
 REGION_GROUND = 0
 REGION_ALWAYS_KEPT = 1
 REGION_INSIDE = 2
@@ -1393,6 +1460,9 @@ def filter_messages_on_ground(messages: list[AsterixMessage]) -> list[AsterixMes
     return filtered_messages
 
 
+# A partir d'aquesta mida (2 MB) val la pena descodificar en paral·lel
+# MOTIU: engegar processos té un cost fix. Per a fitxers petits és més ràpid fer-ho tot en un sol
+# procés; només a partir de 2 MB surt a compte repartir la feina.
 PARALLEL_MIN_BYTES = 2 << 20
 
 
@@ -1406,15 +1476,25 @@ def chunk_size_for(data_len: int) -> int:
     Outputs:
         - La mida recomanada de cada tros en bytes.
     """
+    # ESTRATÈGIA (repartiment de feina): fem uns 4 trossos per nucli perquè, si un nucli acaba abans,
+    # pugui agafar-ne un altre i cap es quedi sense fer res. Els límits (256 KB - 4 MB) eviten trossos
+    # massa petits (massa cost d'enviament) o massa grans (mal repartiment).
     workers = os.cpu_count() or 1
     return max(1 << 18, min(4 << 20, data_len // (workers * 4)))
 
 
+# Taules per passar ràpidament d'un valor (número o text) al seu tipus
+# ESTRATÈGIA (diccionaris inversos): passar d'un valor al seu Enum amb un diccionari és més ràpid
+# que fer servir el constructor de l'Enum (CategoryMessage(21)) milions de vegades.
 CATEGORY_BY_VALUE = {category.value: category for category in CategoryMessage}
 ITEM_TYPE_BY_VALUE = {item_type.value: item_type for item_type in DataItemType}
 FIELD_TYPE_BY_VALUE = {field_type.value: field_type for field_type in DataFieldType}
 
 
+# ESTRATÈGIA (enviar dades simples entre processos): els processos no comparteixen memòria, així que
+# els resultats s'han de copiar. En lloc d'enviar els objectes (lent), els convertim en tuples i
+# llistes simples i els empaquetem amb 'marshal', que és el format més ràpid de Python per a dades
+# simples. Al procés principal es tornen a construir els objectes.
 def encode_record(record: DataRecord) -> tuple:
     """
     Converteix un registre en tuples i llistes simples perquè es pugui enviar molt ràpid entre processos.
@@ -1481,7 +1561,7 @@ def decode_message_chunk_for_transfer(chunk: bytes) -> bytes:
     Outputs:
         - Els missatges descodificats empaquetats en bytes.
     """
-    # Runs in the worker processes.
+    # Això s'executa dins dels processos de treball (en paral·lel).
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
@@ -1520,6 +1600,10 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
             yield decode_message_chunk(chunk)
         return
 
+    # ESTRATÈGIA (paral·lelisme): cada tros es descodifica en un procés diferent, aprofitant tots els
+    # nuclis de l'ordinador. Fem servir processos i no fils (threads) perquè en Python els fils no poden
+    # executar codi Python a la vegada. 'executor.map' retorna els resultats en el mateix ordre que els
+    # trossos, així els missatges no es desordenen.
     with ProcessPoolExecutor() as executor:
         payloads = executor.map(decode_message_chunk_for_transfer, iter_asterix_chunks(data, chunk_size_for(len(data))))
         for payload in payloads:
@@ -1577,6 +1661,8 @@ def decode_region_chunk_for_transfer(chunk: bytes) -> tuple[int, bytes]:
             gc.enable()
 
 
+# MOTIU: així el codi que fa servir els registres és el mateix tant si venen d'un altre procés
+# (s'han de reconstruir amb rebuild_record) com si no (es fan servir tal qual amb keep_record).
 def keep_record(record: DataRecord) -> DataRecord:
     """
     No fa res: retorna el registre tal qual. Es fa servir quan no cal reconstruir el registre (perquè no ha passat per un altre procés).
@@ -1625,9 +1711,12 @@ def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
     return [message for chunk in iter_decoded_chunks(data) for message in chunk]
 
 
+# Els números de categoria que sabem llegir (21 i 48)
+# Conjunt congelat: comprovar si una categoria hi és és instantani.
 CATEGORY_VALUES = frozenset(CategoryMessage._value2member_map_)
 
-# Capçalera d'un missatge ASTERIX: CAT (1 octet) + LEN (2 octets). LEN inclou la capçalera.
+# Tot missatge ASTERIX comença amb 3 bytes: la categoria (1 byte) i la mida (2 bytes).
+# La mida ja inclou aquests 3 bytes, així que un missatge mai pot fer menys de 3.
 MIN_MESSAGE_LENGTH = 3
 
 
@@ -1658,8 +1747,13 @@ def decode_asterix_message(data: bytes, start: int = 0, end: int | None = None) 
     return AsterixMessage(category, length, records)
 
 
+# Per a cada byte possible (0-255), els seus 7 primers bits ja separats (l'últim és el FX)
+# ESTRATÈGIA (taula precalculada): en lloc de separar els bits de cada byte cada vegada, ho fem
+# una sola vegada per als 256 bytes possibles. Després només cal consultar FSPEC_BITS[byte].
 FSPEC_BITS = tuple(tuple((octet >> bit) & 1 for bit in range(7, 0, -1)) for octet in range(256))
 
+# Aquí guardem les taules de get_dispatch perquè només es facin una vegada
+# ESTRATÈGIA (memòria cau / cache): una cosa cara de calcular es calcula una vegada i es guarda.
 DISPATCH_CACHE: dict = {}
 
 
@@ -1728,6 +1822,11 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
 
         entries[frn] = (item_type, field_type, fixed_length, end_fn, end_param, decode_fn)
 
+    # ESTRATÈGIA CLAU (taula de consulta del FSPEC): per a cada byte del FSPEC i cada valor possible
+    # (0-255) guardem directament la llista d'items que hi ha i com llegir-los. Així, per a cada
+    # registre, en lloc de mirar bit a bit i buscar a diversos diccionaris, fem una sola consulta.
+    # Fem servir tuples (no llistes) perquè no canvien i són més ràpides i lleugeres.
+    # Els FRN sense definició es marquen amb -1 per saber que el missatge no es pot llegir.
     max_frn = max(frn_map, default=0)
     octet_count = (max_frn + 6) // 7
 
@@ -1765,6 +1864,7 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
         end = len(data)
 
     records: list[DataRecord] = []
+    # Copiem a variables locals el que fem servir dins del bucle (és més ràpid que buscar-ho a fora).
     dispatch = get_dispatch(category)
     dispatch_len = len(dispatch)
     fspec_bits = FSPEC_BITS
@@ -1788,8 +1888,11 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
                 break
 
         fields: list[DataField] = []
+        # ESTRATÈGIA: guardem el mètode 'append' en una variable per no haver-lo de buscar cada vegada.
         append_field = fields.append
         for _, field_type, fixed_length, end_fn, end_param, decode_fn in present:
+            # ESTRATÈGIA (camí ràpid): la majoria d'items són de mida fixa; en aquest cas només sumem la mida
+            # sense cridar cap funció. Per als altres formats cridem la funció que sap on acaben.
             if fixed_length is not None:
                 item_end = offset + fixed_length
             else:
@@ -1798,6 +1901,7 @@ def decode_records_message(category: CategoryMessage, data: bytes, offset: int =
                     return None
             if item_end > end:
                 return records
+            # Només descodifiquem si l'item ens l'han demanat; si no, simplement el saltem (molt més ràpid).
             if decode_fn is not None:
                 append_field(DataField(decode_fn(data[offset:item_end]), field_type))
             offset = item_end
@@ -1846,6 +1950,8 @@ def repetitive_item_end(data: bytes, offset: int, end: int, repetition_size: int
     return offset + 1 + data[offset] * repetition_size
 
 
+# ESTRATÈGIA (taula precalculada): igual que amb el FSPEC, calculem per endavant quant ocupen els
+# subcamps per a cada byte de presència possible, i després només cal consultar la taula.
 def compound_octet_tables(subfield_lengths: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
     """
     Prepara unes taules que, per a cada byte de presència d'un item compost, diuen quants bytes ocupen els subcamps marcats. Serveix per anar més ràpid després.
@@ -1889,7 +1995,7 @@ def compound_item_end(data: bytes, offset: int, end: int, param: tuple[DataItemT
     while offset < end:
         octet = data[offset]
         offset += 1
-        # Octets past the defined ones may only carry the FX bit.
+        # Si hi ha més bytes de presència dels que coneixem, només poden portar el bit FX (si no, és un error).
         length = octet_tables[k][octet] if k < len(octet_tables) else (-1 if octet & 0xFE else 0)
         if length == -1:
             return -1
@@ -1897,7 +2003,7 @@ def compound_item_end(data: bytes, offset: int, end: int, param: tuple[DataItemT
         k += 1
         if not octet & 1:
             return offset + content_length
-    # The primary subfield goes past the end of the message.
+    # Els bytes de presència s'han sortit del missatge: està tallat.
     return end + 1
 
 
@@ -1938,6 +2044,9 @@ def fixed_item_end(data: bytes, offset: int, end: int, length: int) -> int:
     return offset + length
 
 
+# Quina funció fem servir per saber on acaba cada tipus de subcamp
+# MOTIU (diccionari de funcions): triem la funció a fer servir segons el format sense haver de fer
+# if/elif; a Python les funcions es poden guardar en un diccionari com qualsevol altre valor.
 SUBFIELD_END_FNS = {
     DataFieldType.FIXED: fixed_item_end,
     DataFieldType.EXTENDED: extended_item_end,
@@ -1955,7 +2064,7 @@ def compound_subfield_end_fns(subfield_formats: tuple[tuple[DataFieldType, int |
     Outputs:
         - Una tupla de parelles (funció, paràmetre), una per subcamp.
     """
-    # One (end_fn, param) pair per subfield; end_fn(data, offset, end, param) -> end offset.
+    # Per a cada subcamp, una parella (funció, paràmetre) que ens diu on acaba.
     return tuple((SUBFIELD_END_FNS[field_type], size) for field_type, size in subfield_formats)
 
 
@@ -1987,7 +2096,7 @@ def compound_variable_item_end(data: bytes, offset: int, end: int, param: tuple[
         if not bit:
             continue
         if index >= len(subfield_end_fns):
-            # Subfield without a definition: the length of the item is unknown.
+            # Subcamp que no coneixem: no sabem quant ocupa, així que no podem seguir.
             return -1
         end_fn, end_param = subfield_end_fns[index]
         offset = end_fn(data, offset, end, end_param)
@@ -1998,6 +2107,9 @@ def compound_variable_item_end(data: bytes, offset: int, end: int, param: tuple[
 ######################
 ######################  CAT021
 
+# Taula de lletres de 6 bits que fan servir els callsigns (cada número és una lletra)
+# ESTRATÈGIA: per convertir els números de 6 bits en lletres només cal mirar la posició dins
+# d'aquest text (molt més ràpid que fer una cadena d'if o calcular el caràcter).
 IA5_6BIT_CHARACTERS = (
     "?ABCDEFGHIJKLMNO"
     "PQRSTUVWXYZ?????"
@@ -2016,8 +2128,8 @@ def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb els subcamps SAC i SIC.
     """
-    sac = data[0]  # System Area Code (SAC): 1 octet
-    sic = data[1]  # System Identification Code (SIC): 1 octet
+    sac = data[0]  # SAC: codi de la zona (1 byte)
+    sic = data[1]  # SIC: codi del sistema/radar (1 byte)
     return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac),DataItemSubfield(pos=1, name="SIC", content=sic)])
 
 def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
@@ -2060,7 +2172,7 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
                 ("CL", (octet >> 1) & 0b11),
             )
         elif extent_index == 2:
-            # Error Conditions (CAT021 v2.1: bits 8/7 spare)
+            # Segona extensió: condicions d'error (els bits 8 i 7 no s'utilitzen)
             extent_subfields = (
                 ("SPARE", (octet >> 6) & 0b1),
                 ("IPC", (octet >> 5) & 0b1),
@@ -2070,7 +2182,7 @@ def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
                 ("RCF", (octet >> 1) & 0b1),
             )
         else:
-            # preserve unknown further extents as raw octet values
+            # Si hi ha més extensions que no coneixem, les guardem tal qual (el byte sense traduir)
             extent_subfields = (("RAW_OCTET", octet),)
 
         subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
@@ -2107,9 +2219,9 @@ def decode_data_item_I021_073(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb l'hora de recepció en segons.
     """
-    # Time of Message Reception for Position: 3 octets forming an unsigned integer
+    # Hora de recepció de la posició: 3 bytes que formen un número sense signe
     value = int.from_bytes(data[0:3], "big")
-    # LSB = 1/128 s -> convert to seconds since midnight (UTC)
+    # Cada unitat val 1/128 s, així que dividim per 128 per tenir segons des de mitjanit (UTC)
     time_of_message_reception = value / 128.0
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TIME OF MESSAGE RECEPTION", content=time_of_message_reception)])
 
@@ -2124,7 +2236,7 @@ def decode_data_item_I021_080(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb l'adreça en hexadecimal (per exemple '3C6586').
     """
-    # 24-bit address, A23 to A0. Shown in hexadecimal, as ICAO addresses are usually written.
+    # Adreça de 24 bits. La mostrem en hexadecimal, que és com s'escriuen normalment les adreces ICAO.
     target_address = int.from_bytes(data[0:3], "big")
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TARGET ADDRESS", content=f"{target_address:06X}")])
 
@@ -2178,10 +2290,10 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb l'indicatiu com a text.
     """
-    # 8 characters of 6 bits each (bits 48-1), first character in the most significant bits
+    # Són 8 lletres de 6 bits cadascuna; la primera lletra és la de més a l'esquerra
     value = int.from_bytes(data[0:6], "big")
     characters = "".join(IA5_6BIT_CHARACTERS[(value >> shift) & 0b111111] for shift in range(42, -1, -6))
-    # Unused character spaces at the end are filled with SPACE codes
+    # Les posicions que sobren s'omplen amb espais, així que els traiem del final
     target_identification = characters.rstrip(" ")
     return DataItem(item_type, [DataItemSubfield(pos=0, name="TARGET IDENTIFICATION", content=target_identification)])
 
@@ -2203,7 +2315,10 @@ def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     return DataItem(item_type, subfields)
 
 
-# Longer than every REF subfield together (BPS..MES, with one FX octet each).
+# Zeros que afegim al final del REF: és més llarg que tots els subcamps junts, així no ens
+# sortim mai de les dades encara que vinguin curtes.
+# ESTRATÈGIA (farciment): així no cal comprovar a cada pas si ens sortim de les dades. Al final
+# es mira una sola vegada si hem llegit més del compte (i llavors es descarta).
 REF_PADDING = bytes(64)
 
 
@@ -2222,18 +2337,18 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
     offset = 2
 
-    # Bit 8 - BPS: Barometric Pressure Setting
+    # Bit 8 - BPS: pressió barimètrica (QNH)
     if items_indicator & 0b10000000:
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
-        # BPS es codifica respecte a 800 hPa (LSB = 0.1 hPa).
+        # El BPS es compta a partir de 800 hPa, en passos de 0,1 hPa.
         bps = 800 + (value & 0x0FFF) * 0.1
 
         subfields.append(DataItemSubfield(pos=0,name="BPS",content=bps))
 
         offset += 2
 
-    # Bit 7 - SelH: Selected Heading
+    # Bit 7 - SelH: rumb seleccionat pel pilot
     if items_indicator & 0b01000000:
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
@@ -2245,7 +2360,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 2
 
-    # Bit 6 - NAV: Navigation Mode
+    # Bit 6 - NAV: mode de navegació (pilot automàtic, etc.)
     if items_indicator & 0b00100000:
         value = data[offset]
 
@@ -2260,13 +2375,13 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 1
 
-    # Bit 5 - GAO: GPS Antenna Offset
+    # Bit 5 - GAO: on està posada l'antena GPS dins l'avió
     if items_indicator & 0b00010000:
         value = data[offset]
 
-        # Bits 8/6, coded as in DO-260B: bit 8 = direction (0 left, 1 right),
-        # bits 7/6 = magnitude in steps of 2 m. Left with magnitude 0 (000)
-        # means no data; right with magnitude 0 (100) means 0 m.
+        # Desplaçament lateral (bits 8 a 6): el bit 8 diu el costat (0 esquerra, 1 dreta) i els
+        # bits 7-6 la distància en passos de 2 m. Si és '000' vol dir que no hi ha dada;
+        # si és '100' vol dir 0 m.
         lateral_direction = (value >> 7) & 0b1
         lateral_magnitude = (value >> 5) & 0b11
         if lateral_direction == 0 and lateral_magnitude == 0:
@@ -2274,8 +2389,8 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         else:
             lateral, lateral_status = lateral_magnitude * 2, "VALID"
 
-        # Bits 5/1, coded as in DO-260B: 0 = no data, 1 = offset already
-        # applied by the sensor, N >= 2 = (N - 1) * 2 m (2 m to 60 m).
+        # Desplaçament longitudinal (bits 5 a 1): 0 = no hi ha dada, 1 = el sensor ja l'ha
+        # corregit, i a partir de 2 la distància és (N - 1) * 2 m (de 2 m a 60 m).
         longitudinal_raw = value & 0b00011111
         if longitudinal_raw == 0:
             longitudinal, longitudinal_status = None, "NO DATA"
@@ -2288,7 +2403,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 1
 
-    # Bit 4 - SGV: Surface Ground Vector
+    # Bit 4 - SGV: velocitat i direcció quan l'avió és a terra
     if items_indicator & 0b00001000:
 
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
@@ -2304,7 +2419,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 2
 
-        # First extension of SGV
+        # Primera extensió del SGV
         if fx == 1:
             extension = data[offset]
 
@@ -2316,8 +2431,8 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 1
 
-            # No further extensions are defined, but if FX=1 they are still
-            # part of SGV: consume them so the next REF items stay aligned.
+            # No hi ha més extensions definides, però si FX = 1 n'hi ha igualment: les saltem
+            # perquè els següents subcamps del REF es llegeixin des del lloc correcte.
             while extension_fx:
                 extension = data[offset]
                 offset += 1
@@ -2326,7 +2441,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         subfields.append(DataItemSubfield(pos=4, name="SGV",content=sgv_content))
 
-    # Bit 3 - STA: Aircraft Status
+    # Bit 3 - STA: estat de l'avió
     if items_indicator & 0b00000100:
 
         value = data[offset]
@@ -2334,7 +2449,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
         es = (value >> 7) & 0b1
         uat = (value >> 6) & 0b1
         rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 3) & 0b11  # bits 5/4
+        rce_val = (value >> 3) & 0b11  # bits 5 i 4
         rrl_ep = (value >> 2) & 0b1    # bit 3
         rrl_val = (value >> 1) & 0b1
         fx = value & 0b1
@@ -2343,7 +2458,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 1
 
-        # First extension of STA
+        # Primera extensió del STA
         if fx == 1:
             extension = data[offset]
 
@@ -2361,7 +2476,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 1
 
-            # Second extension of STA
+            # Segona extensió del STA
             if extension_fx == 1:
                 extension_2 = data[offset]
 
@@ -2383,7 +2498,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
                 offset += 1
 
-                # Third extension of STA
+                # Tercera extensió del STA
                 if extension_2_fx == 1:
                     extension_3 = data[offset]
 
@@ -2401,7 +2516,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
                     offset += 1
 
-                    # Fourth extension of STA
+                    # Quarta extensió del STA
                     if extension_3_fx == 1:
                         extension_4 = data[offset]
 
@@ -2419,7 +2534,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
                         offset += 1
 
-                        # Fifth extension of STA
+                        # Cinquena extensió del STA
                         if extension_4_fx == 1:
                             extension_5 = data[offset]
 
@@ -2433,8 +2548,8 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
                             offset += 1
 
-                            # No further extensions are defined, but if FX=1 they are
-                            # still part of STA: consume them so TNH/MES stay aligned.
+                            # No hi ha més extensions definides, però si FX = 1 les saltem igualment
+                            # perquè el TNH i el MES es llegeixin des del lloc correcte.
                             while extension_5_fx:
                                 extension = data[offset]
                                 offset += 1
@@ -2443,7 +2558,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         subfields.append(DataItemSubfield(pos=5, name="STA",content=sta_content))
 
-    # Bit 2 - TNH: True North Heading
+    # Bit 2 - TNH: rumb respecte al nord geogràfic
     if items_indicator & 0b00000010:
         value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
@@ -2453,10 +2568,10 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
         offset += 2
 
-    # Bit 1 - MES: Military Extended Squitter
+    # Bit 1 - MES: dades militars
     if items_indicator & 0b00000001:
 
-        # Primary Subfield
+        # Primer byte: diu quins subcamps del MES hi ha
         primary = data[offset]
 
         sum_present = (primary >> 7) & 0b1
@@ -2507,7 +2622,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 4
 
-        # Subfield #3 - Extended Mode 1 Code
+        # Subcamp 3 - codi Mode 1 estès
         if em1_present == 1:
             value = int.from_bytes(data[offset:offset + 2],byteorder="big")
 
@@ -2527,7 +2642,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 2
 
-        # Subfield #4 - X Pulse Presence
+        # Subcamp 4 - presència del pols X
         if xp_present == 1:
             value = data[offset]
 
@@ -2542,7 +2657,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 1
 
-        # Subfield #5 - Figure of Merit
+        # Subcamp 5 - figura de mèrit (qualitat)
         if fom_present == 1:
             value = data[offset]
 
@@ -2552,7 +2667,7 @@ def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
 
             offset += 1
 
-        # Subfield #6 - Mode 2 Code
+        # Subcamp 6 - codi Mode 2
         if m2_present == 1:
             value = int.from_bytes(data[offset:offset + 2], byteorder="big")
 
@@ -2589,8 +2704,8 @@ def decode_data_item_I048_010(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb els subcamps SAC i SIC.
     """
-    sac = data[0] # System Area Code (SAC): 1 octet
-    sic = data[1] # System Identification Code (SIC): 1 octet
+    sac = data[0] # SAC: codi de la zona (1 byte)
+    sic = data[1] # SIC: codi del sistema/radar (1 byte)
     return DataItem(item_type, [DataItemSubfield(pos=0, name="SAC", content=sac), DataItemSubfield(pos=1, name="SIC", content=sic)])
 
 def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
@@ -2604,9 +2719,9 @@ def decode_data_item_I048_140(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb l'hora en segons.
     """
-    # Time of Day: 3 octets que formen un enter sense signe
+    # Hora del dia: 3 bytes que formen un número sense signe
     value = int.from_bytes(data[0:3], "big")
-    # LSB = 1/128 s -> passem a segons des de mitjanit (UTC)
+    # Cada unitat val 1/128 s, així que dividim per 128 per tenir segons des de mitjanit (UTC)
     absolute_time_stamping = value / 128
     return DataItem(item_type, [DataItemSubfield(pos=0, name="ABSOLUTE TIMESTAMPING", content=absolute_time_stamping)])
 
@@ -2660,7 +2775,7 @@ def decode_data_item_I048_020(item_type: DataItemType, data: bytes) -> DataItem:
             )
 
         else:
-            # preserve unknown further extents as raw octet values
+            # Si hi ha més extensions que no coneixem, les guardem tal qual (el byte sense traduir)
             extent_subfields = (("RAW_OCTET", octet),)
 
         subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
@@ -2701,17 +2816,17 @@ def decode_data_item_I048_070(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb V, G, L i el codi Mode 3/A en octal.
     """
-    # Mode-3/A Code in Octal Representation
+    # Codi Mode 3/A (squawk) en octal
     value = int.from_bytes(data[0:2], "big")
-    # Bit 16: V (0 = validat, 1 = no validat)
+    # Bit 16: V (0 = vàlid, 1 = no vàlid)
     v = (value >> 15) & 1
-    # Bit 15: G (0 = per defecte, 1 = garbled)
+    # Bit 15: G (0 = normal, 1 = 'garbled', és a dir, la resposta arriba barrejada)
     g = (value >> 14) & 1
-    # Bit 14: L (0 = mode-3/A derived, 1 = not extracted)
+    # Bit 14: L (0 = codi tret de la resposta, 1 = no s'ha pogut treure en aquesta volta)
     l = (value >> 13) & 1
-    # Bits 12-1: Mode-3/A code in octal representation (12 bits)
+    # Bits 12 a 1: el codi Mode 3/A (12 bits)
     mode3a_code = value & 0xFFF
-    # Convert to octal string representation (4 digits)
+    # El passem a text en octal de 4 xifres (per exemple '7000')
     mode3a_octal = format(mode3a_code, '04o')
 
     return DataItem(item_type, [
@@ -2732,18 +2847,18 @@ def decode_data_item_I048_090(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb V, G i el nivell de vol.
     """
-    # Flight Level: ajuntem els 2 octets en un sol numero de 16 bits
+    # Nivell de vol: ajuntem els 2 bytes en un sol número de 16 bits
     value = int.from_bytes(data[0:2], "big")
-    # Bit 16: V (0 = validat, 1 = no validat)
+    # Bit 16: V (0 = vàlid, 1 = no vàlid)
     v = (value >> 15) & 1
-    # Bit 15: G (0 = per defecte, 1 = garbled)
+    # Bit 15: G (0 = normal, 1 = 'garbled', és a dir, la resposta arriba barrejada)
     g = (value >> 14) & 1
-    # Bits 14-1: Flight Level en complement a 2
+    # Bits 14 a 1: el nivell de vol (pot ser negatiu)
     fl = value & 0x3FFF
-    # Si el bit 14 es 1, el numero es negatiu
+    # Si el bit 14 és 1, el número és negatiu
     if fl >= 0x2000:
         fl = fl - 0x4000
-    # LSB = 1/4 FL
+    # Cada unitat val 1/4 de FL, així que dividim per 4
     flight_level = fl / 4
     return DataItem(item_type, [DataItemSubfield(pos=0, name="V", content=v),DataItemSubfield(pos=1, name="G", content=g),DataItemSubfield(pos=2, name="FLIGHT LEVEL", content=flight_level)])
 
@@ -2758,7 +2873,7 @@ def twos_complement(value: int, bits: int) -> int:
     Outputs:
         - El número amb el signe correcte (positiu o negatiu).
     """
-    # Negative values are coded in two's complement form
+    # Si el bit de més a l'esquerra és 1, el número és negatiu i li restem 2^bits
     if value >= 1 << (bits - 1):
         value -= 1 << bits
     return value
@@ -2778,40 +2893,40 @@ def decode_data_item_I048_130(item_type: DataItemType, data: bytes) -> DataItem:
     primary = data[idx]
     idx += 1
 
-    # Primary subfield may extend into next octets (FX); no subfields are defined there
+    # El byte de presència es pot allargar (FX), però a les extensions no hi ha res definit: les saltem
     octet = primary
     while octet & 0b1:
         octet = data[idx]
         idx += 1
 
-    # pos = subfield number, so each subfield always gets the same CSV column.
+    # pos = número del subcamp, així cada subcamp va sempre a la mateixa columna del CSV.
     subfields = []
 
-    # Subfield #1: SSR plot runlength, LSB = 360/2^13 dg
+    # Subcamp 1: amplada angular de la detecció SSR (en graus)
     if (primary >> 7) & 0b1:
         subfields.append((1, "SRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
-    # Subfield #2: Number of received replies for (M)SSR, LSB = 1
+    # Subcamp 2: quantes respostes SSR s'han rebut
     if (primary >> 6) & 0b1:
         subfields.append((2, "SRR", data[idx]))
         idx += 1
-    # Subfield #3: Amplitude of (M)SSR reply, LSB = 1 dBm (two's complement)
+    # Subcamp 3: potència de la resposta SSR (dBm, pot ser negativa)
     if (primary >> 5) & 0b1:
         subfields.append((3, "SAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
-    # Subfield #4: Primary plot runlength, LSB = 360/2^13 dg
+    # Subcamp 4: amplada angular de la detecció del radar primari (en graus)
     if (primary >> 4) & 0b1:
         subfields.append((4, "PRL (deg)", data[idx] * 360 / 2**13))
         idx += 1
-    # Subfield #5: Amplitude of primary plot, LSB = 1 dBm (two's complement)
+    # Subcamp 5: potència de la detecció del radar primari (dBm, pot ser negativa)
     if (primary >> 3) & 0b1:
         subfields.append((5, "PAM (dBm)", twos_complement(data[idx], 8)))
         idx += 1
-    # Subfield #6: Difference in range between PSR and SSR plot, LSB = 1/256 NM (two's complement)
+    # Subcamp 6: diferència de distància entre el radar primari i el secundari (NM)
     if (primary >> 2) & 0b1:
         subfields.append((6, "RPD (NM)", twos_complement(data[idx], 8) / 256))
         idx += 1
-    # Subfield #7: Difference in azimuth between PSR and SSR plot, LSB = 360/2^14 dg (two's complement)
+    # Subcamp 7: diferència d'angle entre el radar primari i el secundari (graus)
     if (primary >> 1) & 0b1:
         subfields.append((7, "APD (deg)", twos_complement(data[idx], 8) * 360 / 2**14))
         idx += 1
@@ -2829,7 +2944,7 @@ def decode_data_item_I048_220(item_type: DataItemType, data: bytes) -> DataItem:
     Outputs:
         - Un DataItem amb l'adreça en hexadecimal.
     """
-    # 24-bit ICAO address, shown in hexadecimal like I021/080.
+    # Adreça ICAO de 24 bits, en hexadecimal com a l'I021/080.
     aircraft_address = int.from_bytes(data[0:3],byteorder="big")
 
     return DataItem(item_type,[DataItemSubfield(pos=0, name="AIRCRAFT ADDRESS", content=f"{aircraft_address:06X}")])
@@ -2864,7 +2979,7 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     """
     subfields = []
 
-    # Bits numerats 1..56 des del MSB: el bit n està a la posició 56 - n.
+    # Els bits es compten de l'1 al 56 començant per l'esquerra (el bit n està a la posició 56 - n).
     mcp_fcu_alt_status = (bds_data >> 55) & 0x1  # Bit 1
     mcp_fcu_alt_raw = (bds_data >> 43) & 0x0FFF  # Bits 2-13
     fms_alt_status = (bds_data >> 42) & 0x1  # Bit 14
@@ -2880,14 +2995,14 @@ def decode_bds_40(bds_data: int) -> list[DataItemSubfield]:
     target_alt_source_status = (bds_data >> 2) & 0x1  # Bit 54
     target_alt_source = bds_data & 0x3  # Bits 55-56
 
-    # Sense el bit d'estat, el valor no és vàlid (None), com a BDS 5,0 i 6,0.
+    # Si el bit d'estat és 0, el valor no és vàlid i hi posem None (igual que al BDS 5,0 i 6,0).
     mcp_fcu_alt_ft = bds_value(mcp_fcu_alt_status, mcp_fcu_alt_raw * 16)
     fms_alt_ft = bds_value(fms_alt_status, fms_alt_raw * 16)
     baro_pressure_mb = bds_value(baro_pressure_status, 800 + baro_pressure_raw * 0.1)
 
     target_alt_source_map = {0: "N/D", 1: "AIRCRAFT ALTITUDE", 2: "FCU/MCP SELECTED", 3: "FMS SELECTED"}
 
-    # Each status goes right before the value it qualifies (contiguous CSV columns).
+    # Cada estat va just abans del seu valor, així al CSV queden en columnes seguides.
     return bds_subfields((
         ("MCP/FCU ALT STATUS", mcp_fcu_alt_status),
         ("MCP/FCU SELECTED ALTITUDE (ft)", mcp_fcu_alt_ft),
@@ -2914,8 +3029,8 @@ def bds_subfields(values: tuple[tuple[str, Any], ...]) -> list[DataItemSubfield]
     Outputs:
         - Una llista de DataItemSubfield.
     """
-    # pos = index inside the register; I048/250 adds a per-register offset so
-    # every BDS field always gets the same CSV column, in this order.
+    # pos = ordre dins del registre. L'I048/250 hi suma un número segons el BDS perquè
+    # cada dada vagi sempre a la mateixa columna del CSV.
     return [
         DataItemSubfield(pos=index, name=name, content=value)
         for index, (name, value) in enumerate(values)
@@ -2933,7 +3048,7 @@ def bds_field(bds_data: int, first_bit: int, last_bit: int) -> int:
     Outputs:
         - El número que formen aquests bits.
     """
-    # Bits of the 56-bit MB field, numbered 1..56 from the MSB (ICAO Doc 9871).
+    # Els 56 bits del registre es compten de l'1 al 56 des de l'esquerra (com al document ICAO 9871).
     return (bds_data >> (56 - last_bit)) & ((1 << (last_bit - first_bit + 1)) - 1)
 
 
@@ -2949,7 +3064,7 @@ def bds_signed_field(bds_data: int, sign_bit: int, last_bit: int) -> int:
     Outputs:
         - El número amb signe.
     """
-    # Sign bit followed by the magnitude, coded together in two's complement
+    # Primer bit = signe i la resta = valor; ho llegim tot junt com a número amb signe
     # (Doc 9871 §A.2.2.2).
     return twos_complement(
         bds_field(bds_data, sign_bit, last_bit), last_bit - sign_bit + 1
@@ -2967,7 +3082,7 @@ def bds_value(status: int, value: float) -> float | None:
     Outputs:
         - El valor, o None si no està disponible.
     """
-    # STATUS = 0 means the parameter is not available.
+    # Si l'estat és 0, vol dir que la dada no està disponible.
     return value if status else None
 
 
@@ -2981,7 +3096,7 @@ def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
     Outputs:
         - Una llista de subcamps amb els valors del BDS 5,0.
     """
-    # BDS 5,0 - Track and turn report (Doc 9871 Table A-2-80).
+    # BDS 5,0 - informació de rumb i gir (Doc 9871, taula A-2-80).
     roll_angle_status = bds_field(bds_data, 1, 1)
     roll_angle_raw = bds_signed_field(bds_data, 2, 11)
 
@@ -2998,7 +3113,7 @@ def decode_bds_50(bds_data: int) -> list[DataItemSubfield]:
     true_airspeed_raw = bds_field(bds_data, 47, 56)
 
     roll_angle_deg = bds_value(roll_angle_status, roll_angle_raw * (45 / 256))
-    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    # Pot ser negatiu: va de -180 a +180 graus (per exemple 315 graus es veu com -45).
     track_angle_deg = bds_value(track_angle_status, track_angle_raw * (90 / 512))
     ground_speed_kt = bds_value(ground_speed_status, ground_speed_raw * 2)
     track_rate_degs = bds_value(track_rate_status, track_rate_raw * (8 / 256))
@@ -3027,7 +3142,7 @@ def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
     Outputs:
         - Una llista de subcamps amb els valors del BDS 6,0.
     """
-    # BDS 6,0 - Heading and speed report (Doc 9871 Table A-2-96).
+    # BDS 6,0 - informació de rumb i velocitat (Doc 9871, taula A-2-96).
     heading_status = bds_field(bds_data, 1, 1)
     heading_raw = bds_signed_field(bds_data, 2, 12)
 
@@ -3043,7 +3158,7 @@ def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
     inertial_vert_vel_status = bds_field(bds_data, 46, 46)
     inertial_vert_vel_raw = bds_signed_field(bds_data, 47, 56)
 
-    # Coded in two's complement, range [-180, +180) (e.g. 315 = -45).
+    # Pot ser negatiu: va de -180 a +180 graus (per exemple 315 graus es veu com -45).
     heading_deg = bds_value(heading_status, heading_raw * (90 / 512))
     ias_kt = bds_value(ias_status, ias_raw)
     mach_val = bds_value(mach_status, mach_raw * (2.048 / 512))
@@ -3098,11 +3213,13 @@ def decode_data_item_I048_250(item_type: DataItemType, data: bytes) -> DataItem:
                 bds_subfields = decode_bds_40(bds_data)
             elif bds1 == 5:
                 bds_subfields = decode_bds_50(bds_data)
-            else:  # bds1 == 6
+            else:  # si no és 4 ni 5, és el BDS 6,0
                 bds_subfields = decode_bds_60(bds_data)
 
-            # Fixed column per field: BDS 4,0 -> 400+, 5,0 -> 500+, 6,0 -> 600+.
+            # Cada BDS té les seves columnes: el 4,0 a partir de la 400, el 5,0 de la 500 i el 6,0 de la 600.
             for subfield in bds_subfields:
+                # ESTRATÈGIA: sumant 400/500/600 segons el BDS, cada dada té sempre la mateixa posició i per tant
+                # la mateixa columna al CSV, vingui en l'ordre que vingui.
                 subfield.pos += bds1 * 100
                 subfields.append(subfield)
 
@@ -3180,7 +3297,7 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
         idx += 1
 
         if extent_index == 1:
-            # bits 4/2 spare
+            # els bits 4 a 2 no s'utilitzen
             extent_subfields = (
                 ("TRE", (octet >> 7) & 0b1),
                 ("GHO", (octet >> 6) & 0b1),
@@ -3188,7 +3305,7 @@ def decode_data_item_I048_170(item_type: DataItemType, data: bytes) -> DataItem:
                 ("TCC", (octet >> 4) & 0b1),
             )
         else:
-            # preserve unknown further extents as raw octet values
+            # Si hi ha més extensions que no coneixem, les guardem tal qual (el byte sense traduir)
             extent_subfields = (("RAW OCTET", octet),)
 
         subfields.extend(
@@ -3272,6 +3389,7 @@ def is_cat048_aircraft_report(report_type: object) -> bool:
     return isinstance(report_type, int) and 1 <= report_type <= 7
 
 
+# Codi que fa servir el transponedor fix de terra del radar
 CAT048_FIXED_TRANSPONDER_MODE_3A = "7777"
 
 
@@ -3286,9 +3404,9 @@ def is_cat048_fixed_transponder_report(report_origin: object, mode_3a: object = 
     Outputs:
         - True si és un transponedor fix, False en cas contrari.
     """
-    # The field monitor (fixed transponder) may come with RAB = 1 in I048/020,
-    # but the BCN radar data flags it with RAB = 0 and the reserved Mode 3/A
-    # code 7777 (I048/070), so either of the two identifies it.
+    # El transponedor fix de terra pot venir marcat amb RAB = 1 a l'I048/020, però a les
+    # dades del radar de Barcelona ve amb RAB = 0 i el codi Mode 3/A 7777 (I048/070).
+    # Per això n'hi ha prou amb qualsevol de les dues coses per reconèixer-lo.
     return report_origin == 1 or mode_3a == CAT048_FIXED_TRANSPONDER_MODE_3A
 
 
@@ -3305,12 +3423,13 @@ def is_cat048_mode_s_report(report_type: object) -> bool:
     return isinstance(report_type, int) and 4 <= report_type <= 7
 
 
+# Posició i alçada del radar de Barcelona
 RADAR_BCN_LATITUDE = 41 + 18 / 60 + 2.5284 / 3600
 RADAR_BCN_LONGITUDE = 2 + 6 / 60 + 7.4095 / 3600
 RADAR_BCN_ALTITUDE_METERS = 2.007 + 25.25
-EARTH_RADIUS_METERS = 6_371_000  # Rt indicated by the course slides
+EARTH_RADIUS_METERS = 6_371_000  # radi de la Terra que fem servir a les transparències de classe
 
-# WGS-84 ellipsoid, as in the EUROCONTROL GeoUtils.cs (A, B, E2).
+# Mides de la Terra segons el model WGS-84 (les mateixes que fa servir GeoUtils.cs d'EUROCONTROL).
 WGS84_A = 6378137.0
 WGS84_B = 6356752.3142
 WGS84_E2 = 0.00669437999013
@@ -3352,6 +3471,9 @@ def radar_bcn_geocentric_frame() -> tuple[float, tuple, tuple]:
     return earth_radius, translation, rotation
 
 
+# Ho calculem una sola vegada en arrencar, perquè el radar no es mou
+# ESTRATÈGIA: senos, cosinus i matrius del radar es calculen una sola vegada en lloc de fer-ho per
+# a cada detecció (que en són milions).
 RADAR_BCN_EARTH_RADIUS, RADAR_BCN_TRANSLATION, RADAR_BCN_ROTATION = (radar_bcn_geocentric_frame())
 
 
@@ -3412,7 +3534,7 @@ def cat048_polar_to_wgs84_with_height(rho_nm: float, theta_degrees: float, altit
     radar_height = RADAR_BCN_ALTITUDE_METERS
     earth_radius = RADAR_BCN_EARTH_RADIUS
 
-    # GeoUtils.CalculateElevation
+    # Pas 1: calculem l'angle d'elevació (cap amunt) amb què el radar veu l'avió
     if rho < GEO_ALMOST_ZERO:
         elevation = 0.0
     else:
@@ -3425,14 +3547,14 @@ def cat048_polar_to_wgs84_with_height(rho_nm: float, theta_degrees: float, altit
 
         elevation = math.asin(sine) if -1.0 < sine < 1.0 else math.pi / 2.0
 
-    # GeoUtils.change_radar_spherical2radar_cartesian
+    # Pas 2: passem distància + angles a coordenades X, Y, Z centrades al radar
     azimuth = math.radians(theta_degrees)
     local = (
         rho * math.cos(elevation) * math.sin(azimuth),
         rho * math.cos(elevation) * math.cos(azimuth),
         rho * math.sin(elevation))
 
-    # GeoUtils.change_radar_cartesian2geocentric: R^T * local + T
+    # Pas 3: passem aquestes coordenades a X, Y, Z centrades a la Terra (girar + desplaçar)
     rotation = RADAR_BCN_ROTATION
     translation = RADAR_BCN_TRANSLATION
     x, y, z = (
@@ -3496,6 +3618,9 @@ def cat048_position(items: dict[DataItemType, DataItem]) -> tuple[float, float] 
     return cat048_polar_to_wgs84(rho, theta, altitude_ft)
 
 
+# Items que necessitem per saber qui és l'avió i on és (CAT021)
+# ESTRATÈGIA: per classificar un registre només ens interessen uns quants items, així només posem
+# aquests al diccionari en lloc de tots.
 CAT021_REGION_IDENTITY_ITEMS = frozenset(
     {
         DataItemType.I021_080,
@@ -3504,6 +3629,7 @@ CAT021_REGION_IDENTITY_ITEMS = frozenset(
     }
 )
 
+# Items que necessitem per saber qui és l'avió i on és (CAT048)
 CAT048_REGION_IDENTITY_ITEMS = frozenset(
     {
         DataItemType.I048_040,
@@ -3592,7 +3718,7 @@ def calculate_qnh_corrected_altitude(category: CategoryMessage, record: DataReco
         if altitude_data is None or pressure_data is None:
             return None
 
-        # No aplicar la correcció si el flight level no és vàlid o és garbled.
+        # Si el nivell de vol no és vàlid o està 'garbled', no el corregim.
         if altitude_data.get("V") != 0 or altitude_data.get("G") != 0:
             return None
 
@@ -3631,8 +3757,10 @@ def is_standard_qnh(qnh_hpa: float | None) -> bool:
     return (qnh_hpa is not None and math.isfinite(qnh_hpa) and STANDARD_QNH_MIN_HPA <= qnh_hpa <= STANDARD_QNH_MAX_HPA)
 
 
+# Per sobre d'aquesta altitud no es corregeix amb el QNH
 TRANSITION_ALTITUDE_FT = 6000
 
+# On afegim l'altitud corregida: (item, posició, nom del subcamp nou)
 CORRECTED_ALTITUDE_SUBFIELDS = {
     CategoryMessage.CAT021: (DataItemType.I021_145, 1, "CORRECTED ALTITUDE (ft)"),
     CategoryMessage.CAT048: (DataItemType.I048_090, 3, "MODE C CORRECTED (ft)"),
@@ -3670,6 +3798,8 @@ def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
     Outputs:
         - Res (afegeix el subcamp dins dels missatges).
     """
+    # MOTIU (diccionaris per avió): no tots els registres porten el QNH. Guardem l'últim conegut de cada
+    # avió (clau = categoria + identificador) per poder corregir també els registres que no en porten.
     last_qnh: dict[tuple[CategoryMessage, str], float] = {}
     last_local_qnh: dict[tuple[CategoryMessage, str], float] = {}
     for message in messages:
@@ -3713,10 +3843,12 @@ def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
                 corrected = round(corrected, 2)
             altitude_item.content.append(DataItemSubfield(pos=pos, name=name, content=corrected))
 
-######################  Item decoder lookup
+######################  Taula de funcions de descodificació
 
-# The CAT021 decoders also receive their item type, bound here with partial so
-# every decoder can be called as decoder(data).
+# Cada funció de descodificació necessita saber el seu tipus d'item. Amb partial li
+# deixem posat per endavant, així després només cal cridar decoder(data).
+# ESTRATÈGIA (diccionari de funcions): cada item té la seva funció de descodificació i la trobem
+# amb una sola consulta. A més, es guarda dins la taula del FSPEC, així que ni tan sols cal buscar-la.
 CAT021_ITEM_DECODERS = {
     DataItemType.I021_010: partial(decode_data_item_I021_010, DataItemType.I021_010),
     DataItemType.I021_040: partial(decode_data_item_I021_040, DataItemType.I021_040),
@@ -3729,6 +3861,7 @@ CAT021_ITEM_DECODERS = {
     DataItemType.I021_REF: partial(decode_data_item_I021_REF, DataItemType.I021_REF),
 }
 
+# El mateix per a CAT048
 CAT048_ITEM_DECODERS = {
     DataItemType.I048_010: partial(decode_data_item_I048_010, DataItemType.I048_010),
     DataItemType.I048_140: partial(decode_data_item_I048_140, DataItemType.I048_140),
@@ -3746,11 +3879,13 @@ CAT048_ITEM_DECODERS = {
     DataItemType.I048_230: partial(decode_data_item_I048_230, DataItemType.I048_230),
 }
 
+# Totes les funcions de descodificació, agrupades per categoria
 ITEM_DECODERS = {
     CategoryMessage.CAT021: CAT021_ITEM_DECODERS,
     CategoryMessage.CAT048: CAT048_ITEM_DECODERS,
 }
 
 
+# Si executem aquest fitxer directament, arrenca el programa, però necessites tenir la carpeta /inputs amb fitxers Asterix dins de la carpeta del projecte. Si només vols importar les funcions, no s'executa res.
 if __name__ == "__main__":
     run_app()
