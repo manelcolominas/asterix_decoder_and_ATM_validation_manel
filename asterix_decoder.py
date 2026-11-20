@@ -20,6 +20,18 @@ from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 
 
+class CsvText(str):
+    """
+    Text que s'ha de mostrar tal qual a la taula i al CSV (no es converteix a 'N/D' encara que sigui buit).
+    Només es fa servir al procés principal: 'marshal' no pot enviar aquests objectes entre processos.
+    """
+    __slots__ = ()
+
+
+# Cel·la buida a propòsit (per exemple, l'altitud corregida per sobre de l'altitud de transició).
+BLANK_VALUE = CsvText("")
+
+
 # Pressió estàndard (hPa) i el marge dins del qual la considerem estàndard
 STANDARD_QNH_HPA = 1013.25
 STANDARD_QNH_MIN_HPA = 1013.0
@@ -653,7 +665,7 @@ def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
 
 def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     """
-    Com decode_asterix_messages però, a més, només es queda amb els registres dels avions que són dins la zona d'interès. Recorda quins avions hi ha dins la zona per decidir què fer amb els registres que no porten posició.
+    Com decode_asterix_messages però, a més, només es queda amb els registres dels avions que són dins la zona d'interès. Els registres CAT021 sense latitud/longitud es descarten sempre; els CAT048 sense posició es queden.
 
     Inputs:
         - data: els bytes del fitxer ASTERIX.
@@ -830,8 +842,10 @@ def apply_region_decision(decision: int, aircraft_id: str | None, aircraft_in_re
         if aircraft_id is not None:
             aircraft_in_region.discard(aircraft_id)
         return False
+    # CAT021 sense latitud/longitud: no es pot saber si és dins la zona, així que sempre es descarta
+    # (abans es quedava si l'avió s'havia vist dins la zona, però això barrejava els dos criteris).
     if decision == REGION_NO_POSITION:
-        return aircraft_id in aircraft_in_region
+        return False
     return decision == REGION_ALWAYS_KEPT
 
 
@@ -1045,8 +1059,7 @@ def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
                 continue
             elif decision == REGION_OUTSIDE:
                 entries.append((decision, aircraft_id, None))
-            elif decision == REGION_NO_POSITION:
-                entries.append((decision, aircraft_id, record))
+            # REGION_NO_POSITION (CAT021 sense lat/long) es descarta sempre: no cal enviar-lo.
         if entries:
             prefiltered.append((category.value, message.length, entries))
     return prefiltered
@@ -2800,7 +2813,7 @@ def record_qnh_hpa(category: CategoryMessage, items: dict[DataItemType, DataItem
 
 def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
     """
-    Afegeix a cada registre un nou subcamp amb l'altitud corregida pel QNH. Recorda l'últim QNH conegut de cada avió per poder corregir també els registres que no porten pressió. Per sobre de 6000 ft es deixa l'altitud sense corregir.
+    Afegeix a cada registre un nou subcamp amb l'altitud corregida pel QNH. Recorda l'últim QNH conegut de cada avió per poder corregir també els registres que no porten pressió. Per sobre de l'altitud de transició (6000 ft) no es corregeix i la cel·la es deixa buida.
 
     Inputs:
         - messages: la llista de missatges (es modifica directament).
@@ -2841,7 +2854,9 @@ def add_corrected_altitudes(messages: list[AsterixMessage]) -> None:
                 if altitude_ft >= TRANSITION_ALTITUDE_FT:
                     if key is not None:
                         last_local_qnh.pop(key, None)
-                    corrected = altitude_ft
+                    # Per sobre de l'altitud de transició no es corregeix: la cel·la es deixa buida.
+                    altitude_item.content.append(DataItemSubfield(pos=pos, name=name, content=BLANK_VALUE))
+                    continue
                 elif qnh is not None and not is_standard_qnh(qnh):
                     if key is not None:
                         last_local_qnh[key] = qnh

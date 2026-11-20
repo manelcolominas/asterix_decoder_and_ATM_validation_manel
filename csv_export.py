@@ -15,6 +15,7 @@ from typing import Any
 from asterix_decoder import (
     AsterixMessage,
     CategoryMessage,
+    CsvText,
     DataItem,
     DataItemType,
     DataRecord,
@@ -298,6 +299,16 @@ def display_value(item_type: DataItemType, subfield_name: str, value: Any) -> An
     return value
 
 
+# I048/250: si l'avió envia el BDS però el bit d'estat del valor és 0, el valor no és vàlid.
+# Es distingeix del cas en què el BDS no s'ha enviat (llavors no hi ha valor i surt 'N/D').
+BDS_NOT_VALID = CsvText("NO VÀLID")
+
+
+def is_bds_value_column(item_type: DataItemType | None, subfield_name: str) -> bool:
+    """Diu si la columna és un valor d'un BDS de l'I048/250 (no el REP ni els bits d'estat)."""
+    return item_type is DataItemType.I048_250 and subfield_name != "REP" and not subfield_name.endswith("STATUS")
+
+
 def format_csv_value(value: Any) -> Any:
     """
     Deixa un valor a punt per escriure'l al CSV: els buits es posen com 'N/D', les llistes/diccionaris es passen a text i els decimals es posen amb coma (per a l'Excel en català/castellà).
@@ -308,6 +319,8 @@ def format_csv_value(value: Any) -> Any:
     Outputs:
         - El valor preparat per escriure al CSV.
     """
+    if isinstance(value, CsvText):
+        return str(value)
     if value is None or value == "":
         return "N/D"
     if isinstance(value, (dict, list, tuple)):
@@ -525,10 +538,13 @@ class CsvRowPlan:
         # Per a cada columna: el diccionari de textos dels codis (o None) i si és una hora.
         self.column_labels: list[dict[int, str] | None] = []
         self.column_is_time: list[bool] = []
+        # Text per a un valor None (subcamp present però sense valor), o None per deixar 'N/D'.
+        self.column_none_text: list[CsvText | None] = []
         self.wgs84_indexes: dict[str, int] = {}
         for index, (category, item_type, subfield_name) in enumerate(columns):
             self.column_labels.append(CSV_VALUE_LABELS.get((item_type, subfield_name)) if item_type is not None else None)
             self.column_is_time.append((item_type, subfield_name) in CSV_TIME_COLUMNS)
+            self.column_none_text.append(BDS_NOT_VALID if is_bds_value_column(item_type, subfield_name) else None)
             if category is None and item_type is None:
                 self.wgs84_indexes[subfield_name] = index
                 continue
@@ -545,6 +561,8 @@ class CsvRowPlan:
 
     def display(self, index: int, value: Any) -> Any:
         """Igual que display_value, però amb les dades de la columna ja precalculades."""
+        if value is None:
+            return self.column_none_text[index]
         labels = self.column_labels[index]
         if labels is not None and isinstance(value, int):
             return labels.get(value, value)

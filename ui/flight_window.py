@@ -342,10 +342,23 @@ class FlightWindow(QMainWindow):
             "show_fixed_transponder": "hide_fixed_transponder",
             "hide_fixed_transponder": "show_fixed_transponder",
         }
+        # Condició exacta de cada filtre (es mostra en passar el ratolí per sobre).
+        pure_blanc_condition = (
+            "Blanc pur: missatge CAT048 amb algun registre amb I048/020 TYP = 0, 1, 2 o 3\n"
+            "(No detection, Single PSR, Single SSR, SSR + PSR), és a dir, sense Mode S."
+        )
+        fixed_transponder_condition = (
+            "Transponder fix: registre CAT048 amb I048/020 RAB = 1 (Report from field monitor)\n"
+            "o amb codi Mode 3/A (I048/070) = 7777."
+        )
+        tooltips = {
+            "show_pure_blanc": f"{pure_blanc_condition}\nMostra només aquests missatges (només CAT048).",
+            "hide_pure_blanc": f"{pure_blanc_condition}\nElimina aquests missatges; el CAT021 no es veu afectat.",
+            "show_fixed_transponder": f"{fixed_transponder_condition}\nMostra només aquests registres (només CAT048).",
+            "hide_fixed_transponder": f"{fixed_transponder_condition}\nElimina aquests registres; el CAT021 no es veu afectat.",
+        }
         for key, checkbox in self.asterix_report_type_filters.items():
-            checkbox.setToolTip(
-                "Només s'aplica als registres CAT048; el CAT021 no es veu afectat."
-            )
+            checkbox.setToolTip(tooltips[key])
             checkbox.toggled.connect(
                 lambda checked, opposite=opposite_filters[key]: (
                     self.on_target_type_filter_toggled(checked, opposite)
