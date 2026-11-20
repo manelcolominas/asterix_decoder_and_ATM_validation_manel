@@ -49,6 +49,7 @@ from flight_helpers import (
     playback_segment,
     valid_history,
 )
+from column_selection_dialog import ColumnSelectionDialog
 from flight_map import FlightMap
 from messages_table import (
     AsterixMessagesTableModel,
@@ -75,6 +76,8 @@ class FlightWindow(QMainWindow):
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
         self.asterix_messages: list[AsterixMessage] = []
         self.asterix_columns: list[CsvColumn] = []
+        # Columnes que l'usuari ha desmarcat al diàleg d'exportació (es recorden entre exportacions).
+        self.csv_excluded_columns: set[CsvColumn] = set()
         self.selected_file_names: list[str] = []
         self.filter_to_region = False
         self.decode_thread: QThread | None = None
@@ -699,6 +702,32 @@ class FlightWindow(QMainWindow):
         if not messages:
             return
 
+        # Només les columnes de les categories marcades al filtre (les comunes i les WGS84,
+        # que tenen categoria None, es mantenen sempre). Sense cap categoria marcada, totes.
+        categories = {
+            category
+            for category, checkbox in self.asterix_category_filters.items()
+            if checkbox.isChecked()
+        }
+        available_columns = [
+            column
+            for column in self.asterix_columns
+            if not categories or column[0] is None or column[0] in categories
+        ]
+
+        # L'usuari tria quins Data Items / columnes s'exporten. Es recorda per a la propera vegada.
+        dialog = ColumnSelectionDialog(
+            available_columns, self.csv_excluded_columns, self
+        )
+        if dialog.exec() != ColumnSelectionDialog.DialogCode.Accepted:
+            return
+        columns = dialog.selected_columns()
+        # Només actualitzem les columnes que es mostraven al diàleg; les d'altres categories
+        # amagades pel filtre conserven l'estat que tenien.
+        self.csv_excluded_columns = (
+            self.csv_excluded_columns - set(available_columns)
+        ) | dialog.excluded_columns()
+
         default_file_name = (
             f"{Path(self.selected_file_names[0]).stem}"
             f"_missatges_decodificats{self.csv_filters_suffix()}.csv"
@@ -715,19 +744,6 @@ class FlightWindow(QMainWindow):
         file_path = Path(file_name)
         if not file_path.suffix:
             file_path = file_path.with_suffix(".csv")
-
-        # Només les columnes de les categories marcades al filtre (les comunes i les WGS84,
-        # que tenen categoria None, es mantenen sempre). Sense cap categoria marcada, totes.
-        categories = {
-            category
-            for category, checkbox in self.asterix_category_filters.items()
-            if checkbox.isChecked()
-        }
-        columns = [
-            column
-            for column in self.asterix_columns
-            if not categories or column[0] is None or column[0] in categories
-        ]
 
         self.export_csv_button.setEnabled(False)
         self.set_busy(True)
