@@ -27,8 +27,8 @@ CsvColumn = tuple[CategoryMessage | None, DataItemType | None, str]
 # Items de CAT021 i CAT048 que volen dir el mateix i comparteixen columna al CSV
 COMMON_CSV_DATA_ITEM_PAIRS = (
     (
-        (CategoryMessage.CAT021, DataItemType.I021_010),
         (CategoryMessage.CAT048, DataItemType.I048_010),
+        (CategoryMessage.CAT021, DataItemType.I021_010),
     ),
 )
 
@@ -349,15 +349,6 @@ def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvC
         item_type: index
         for index, item_type in enumerate(
             (
-                DataItemType.I021_010,
-                DataItemType.I021_040,
-                DataItemType.I021_070,
-                DataItemType.I021_073,
-                DataItemType.I021_080,
-                DataItemType.I021_131,
-                DataItemType.I021_145,
-                DataItemType.I021_170,
-                DataItemType.I021_REF,
                 DataItemType.I048_010,
                 DataItemType.I048_140,
                 DataItemType.I048_020,
@@ -372,6 +363,15 @@ def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvC
                 DataItemType.I048_161,
                 DataItemType.I048_200,
                 DataItemType.I048_230,
+                DataItemType.I021_010,
+                DataItemType.I021_040,
+                DataItemType.I021_070,
+                DataItemType.I021_073,
+                DataItemType.I021_080,
+                DataItemType.I021_131,
+                DataItemType.I021_145,
+                DataItemType.I021_170,
+                DataItemType.I021_REF,
             )
         )
     }
@@ -405,7 +405,9 @@ def get_asterix_csv_columns(asterix_messages: list[AsterixMessage]) -> list[CsvC
         normalized_column_positions[column] = min(position, normalized_column_positions.get(column, position))
         normalized_column_discovery_order.setdefault(column, column_discovery_order[(category, item_type, subfield_name)])
 
-    return sorted(normalized_column_positions,key=lambda column: (0 if column[0] is CategoryMessage.CAT021 or (column[0] is None and column[1] is not None) else 1, data_item_order[column[1]], normalized_column_positions[column], normalized_column_discovery_order[column])) + list(WGS84_CSV_COLUMNS)
+    # Ordre dels blocs: columnes comunes (SAC/SIC), després CAT048 i després CAT021.
+    category_order = {None: 0, CategoryMessage.CAT048: 1, CategoryMessage.CAT021: 2}
+    return sorted(normalized_column_positions,key=lambda column: (category_order[column[0]], data_item_order[column[1]], normalized_column_positions[column], normalized_column_discovery_order[column])) + list(WGS84_CSV_COLUMNS)
 
 
 def get_asterix_csv_header_rows(columns: list[CsvColumn]) -> list[list[str]]:

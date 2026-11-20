@@ -2168,7 +2168,7 @@ def decode_bds_60(bds_data: int) -> list[DataItemSubfield]:
         ("HEADING STATUS", heading_status),
         ("MAGNETIC HEADING (deg)", heading_deg),
         ("IAS STATUS", ias_status),
-        ("INDICATED AIRSPEED (kt)", ias_kt),
+        ("INDICATED AIR SPEED (kt)", ias_kt),
         ("MACH STATUS", mach_status),
         ("MACH", mach_val),
         ("BAROMETRIC ALTITUDE RATE STATUS", baro_alt_rate_status),
