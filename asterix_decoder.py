@@ -529,7 +529,7 @@ ASKED_DATA_ITEMS = {
     DataItemType.I021_145,
     DataItemType.I021_170,
     DataItemType.I021_REF,
-
+    
     DataItemType.I048_010,
     DataItemType.I048_140,
     DataItemType.I048_020,
@@ -1547,63 +1547,19 @@ def decode_data_item_I021_010(item_type: DataItemType, data: bytes) -> DataItem:
 
 def decode_data_item_I021_040(item_type: DataItemType, data: bytes) -> DataItem:
     """
-    Llegeix l'I021/040: explica com és la dada que envia l'avió (tipus de transmissor, si és simulada, si és de test, si l'avió és a terra (GBS)...). Pot tenir extensions, i les va llegint mentre el bit FX ho indiqui.
+    Llegeix l'I021/040 i només en treu el bit GBS (Ground Bit Setting), que indica si l'avió és a terra.
+    El GBS és al bit 7 de la primera extensió; si no hi ha extensió (FX = 0), el GBS es considera 0.
 
     Inputs:
         - item_type: el tipus d'item (I021/040).
         - data: els bytes de l'item.
 
     Outputs:
-        - Un DataItem amb tots els indicadors (ATP, ARC, RC, RAB, GBS, SIM...).
+        - Un DataItem amb només el subcamp GBS.
     """
-    idx = 0
-    octet = data[idx]
-    idx += 1
-
-    subfields = [
-        DataItemSubfield(pos=0, name="ATP", content=(octet >> 5) & 0b111),
-        DataItemSubfield(pos=1, name="ARC", content=(octet >> 3) & 0b11),
-        DataItemSubfield(pos=2, name="RC", content=(octet >> 2) & 0b1),
-        DataItemSubfield(pos=3, name="RAB", content=(octet >> 1) & 0b1),
-    ]
-
-    fx = octet & 0b1
-    pos = len(subfields)
-
-    extent_index = 1
-    while fx == 1:
-        octet = data[idx]
-        idx += 1
-
-        if extent_index == 1:
-            extent_subfields = (
-                ("DCR", (octet >> 7) & 0b1),
-                ("GBS", (octet >> 6) & 0b1),
-                ("SIM", (octet >> 5) & 0b1),
-                ("TST", (octet >> 4) & 0b1),
-                ("SAA", (octet >> 3) & 0b1),
-                ("CL", (octet >> 1) & 0b11),
-            )
-        elif extent_index == 2:
-            # Segona extensió: condicions d'error (els bits 8 i 7 no s'utilitzen)
-            extent_subfields = (
-                ("SPARE", (octet >> 6) & 0b1),
-                ("IPC", (octet >> 5) & 0b1),
-                ("NOGO", (octet >> 4) & 0b1),
-                ("CPR", (octet >> 3) & 0b1),
-                ("LDPJ", (octet >> 2) & 0b1),
-                ("RCF", (octet >> 1) & 0b1),
-            )
-        else:
-            # Si hi ha més extensions que no coneixem, les guardem tal qual (el byte sense traduir)
-            extent_subfields = (("RAW_OCTET", octet),)
-
-        subfields.extend(DataItemSubfield(pos=pos + index, name=name, content=value) for index, (name, value) in enumerate(extent_subfields))
-        pos += len(extent_subfields)
-        fx = octet & 0b1
-        extent_index += 1
-
-    return DataItem(item_type, subfields)
+    # Si el FX del primer octet està actiu, hi ha primera extensió i hi llegim el GBS
+    gbs = (data[1] >> 6) & 0b1 if (data[0] & 0b1) and len(data) > 1 else 0
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="GBS", content=gbs)])
 
 def decode_data_item_I021_070(item_type: DataItemType, data: bytes) -> DataItem:
     """
@@ -1713,396 +1669,24 @@ def decode_data_item_I021_170(item_type: DataItemType, data: bytes) -> DataItem:
 
 def decode_data_item_I021_REF(item_type: DataItemType, data: bytes) -> DataItem:
     """
-    Llegeix l'I021/REF (camp d'extensió reservat). Li afegeix uns zeros al final per evitar errors si les dades venen curtes, i si al final no quadra el deixa buit.
+    Llegeix l'I021/REF (Reserved Expansion Field) i només en treu el subcamp BPS (Barometric Pressure Setting),
+    que és la pressió barimètrica (QNH) que porta l'avió. La resta de subcamps del REF no es descodifiquen.
 
     Inputs:
         - item_type: el tipus d'item (I021/REF).
-        - data: els bytes de l'item.
+        - data: els bytes de l'item (byte 0: longitud, byte 1: indicador de subcamps, després els subcamps).
 
     Outputs:
-        - Un DataItem amb els subcamps del REF (o buit si no es pot llegir bé).
+        - Un DataItem amb el subcamp BPS (o buit si no hi és o les dades són massa curtes).
     """
-    subfields, offset = decode_ref_subfields(data + REF_PADDING)
-    if offset > len(data):
+    # El BPS és el primer subcamp (bit 8 de l'indicador), així que si hi és sempre comença al byte 2
+    if len(data) < 4 or not (data[1] & 0b10000000):
         return DataItem(item_type, [])
-    return DataItem(item_type, subfields)
 
-
-# Zeros que afegim al final del REF: és més llarg que tots els subcamps junts, així no ens
-# sortim mai de les dades encara que vinguin curtes.
-# (farciment): així no cal comprovar a cada pas si ens sortim de les dades. Al final
-# es mira una sola vegada si hem llegit més del compte (i llavors es descarta).
-REF_PADDING = bytes(64)
-
-
-def decode_ref_subfields(data: bytes) -> tuple[list[DataItemSubfield], int]:
-    """
-    Fa la feina de veritat de l'I021/REF: mira quins subcamps hi ha (BPS, SelH, NAV, GAO, SGV, STA, TNH, MES) i els va llegint un per un. El més important per al projecte és el BPS, que és la pressió barimètrica (QNH) que porta l'avió.
-
-    Inputs:
-        - data: els bytes del REF (amb zeros afegits al final).
-
-    Outputs:
-        - Una tupla (llista de subcamps, posició on s'ha acabat de llegir).
-    """
-    subfields = []
-    items_indicator = data[1]
-
-    offset = 2
-
-    # Bit 8 - BPS: pressió barimètrica (QNH)
-    if items_indicator & 0b10000000:
-        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
-
-        # El BPS es compta a partir de 800 hPa, en passos de 0,1 hPa.
-        bps = 800 + (value & 0x0FFF) * 0.1
-
-        subfields.append(DataItemSubfield(pos=0,name="BPS",content=bps))
-
-        offset += 2
-
-    # Bit 7 - SelH: rumb seleccionat pel pilot
-    if items_indicator & 0b01000000:
-        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
-
-        hrd = (value >> 11) & 0b1
-        stat = (value >> 10) & 0b1
-        selected_heading = (value & 0x03FF) * 0.703125
-
-        subfields.append(DataItemSubfield(pos=1,name="SELH", content={"HRD": hrd,"STAT": stat,"SELECTED HEADING": selected_heading}))
-
-        offset += 2
-
-    # Bit 6 - NAV: mode de navegació (pilot automàtic, etc.)
-    if items_indicator & 0b00100000:
-        value = data[offset]
-
-        ap = (value >> 7) & 0b1
-        vn = (value >> 6) & 0b1
-        ah = (value >> 5) & 0b1
-        am = (value >> 4) & 0b1
-        mfm_ep = (value >> 3) & 0b1
-        mfm_val = (value >> 2) & 0b1
-
-        subfields.append(DataItemSubfield(pos=2,name="NAV",content={"AP": ap,"VN": vn,"AH": ah,"AM": am,"MFM_EP": mfm_ep,"MFM_VAL": mfm_val}))
-
-        offset += 1
-
-    # Bit 5 - GAO: on està posada l'antena GPS dins l'avió
-    if items_indicator & 0b00010000:
-        value = data[offset]
-
-        # Desplaçament lateral (bits 8 a 6): el bit 8 diu el costat (0 esquerra, 1 dreta) i els
-        # bits 7-6 la distància en passos de 2 m. Si és '000' vol dir que no hi ha dada;
-        # si és '100' vol dir 0 m.
-        lateral_direction = (value >> 7) & 0b1
-        lateral_magnitude = (value >> 5) & 0b11
-        if lateral_direction == 0 and lateral_magnitude == 0:
-            lateral, lateral_status = None, "NO DATA"
-        else:
-            lateral, lateral_status = lateral_magnitude * 2, "VALID"
-
-        # Desplaçament longitudinal (bits 5 a 1): 0 = no hi ha dada, 1 = el sensor ja l'ha
-        # corregit, i a partir de 2 la distància és (N - 1) * 2 m (de 2 m a 60 m).
-        longitudinal_raw = value & 0b00011111
-        if longitudinal_raw == 0:
-            longitudinal, longitudinal_status = None, "NO DATA"
-        elif longitudinal_raw == 1:
-            longitudinal, longitudinal_status = None, "APPLIED BY SENSOR"
-        else:
-            longitudinal, longitudinal_status = (longitudinal_raw - 1) * 2, "VALID"
-
-        subfields.append(DataItemSubfield(pos=3,name="GAO",content={"LATERAL DIRECTION": lateral_direction,"LATERAL": lateral,"LATERAL STATUS": lateral_status,"LONGITUDINAL": longitudinal,"LONGITUDINAL STATUS": longitudinal_status}))
-
-        offset += 1
-
-    # Bit 4 - SGV: velocitat i direcció quan l'avió és a terra
-    if items_indicator & 0b00001000:
-
-        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
-
-        stp = (value >> 15) & 0b1
-        hts = (value >> 14) & 0b1
-        htt = (value >> 13) & 0b1
-        hrd = (value >> 12) & 0b1
-        gss = ((value >> 1) & 0x07FF) * 0.125
-        fx = value & 0b1
-
-        sgv_content = {"STP": stp, "HTS": hts, "HTT": htt, "HRD": hrd, "GSS": gss, "FX": fx }
-
-        offset += 2
-
-        # Primera extensió del SGV
-        if fx == 1:
-            extension = data[offset]
-
-            hgt = ((extension >> 1) & 0x7F) * 2.8125
-            extension_fx = extension & 0b1
-
-            sgv_content["HGT"] = hgt
-            sgv_content["Extension FX"] = extension_fx
-
-            offset += 1
-
-            # No hi ha més extensions definides, però si FX = 1 n'hi ha igualment: les saltem
-            # perquè els següents subcamps del REF es llegeixin des del lloc correcte.
-            while extension_fx:
-                extension = data[offset]
-                offset += 1
-                sgv_content["UNDEFINED EXTENSIONS"] = sgv_content.get("UNDEFINED EXTENSIONS", 0) + 1
-                extension_fx = extension & 0b1
-
-        subfields.append(DataItemSubfield(pos=4, name="SGV",content=sgv_content))
-
-    # Bit 3 - STA: estat de l'avió
-    if items_indicator & 0b00000100:
-
-        value = data[offset]
-
-        es = (value >> 7) & 0b1
-        uat = (value >> 6) & 0b1
-        rce_ep = (value >> 5) & 0b1
-        rce_val = (value >> 3) & 0b11  # bits 5 i 4
-        rrl_ep = (value >> 2) & 0b1    # bit 3
-        rrl_val = (value >> 1) & 0b1
-        fx = value & 0b1
-
-        sta_content = {"ES": es, "UAT": uat, "RCE_EP": rce_ep, "RCE_VAL": rce_val, "RRL_EP": rrl_ep, "RRL_VAL": rrl_val, "FX": fx }
-
-        offset += 1
-
-        # Primera extensió del STA
-        if fx == 1:
-            extension = data[offset]
-
-            ps3_ep = (extension >> 7) & 0b1
-            ps3_val = (extension >> 4) & 0b111
-            tpw_ep = (extension >> 3) & 0b1
-            tpw_val = (extension >> 1) & 0b11
-            extension_fx = extension & 0b1
-
-            sta_content["PS3_EP"] = ps3_ep
-            sta_content["PS3_VAL"] = ps3_val
-            sta_content["TPW_EP"] = tpw_ep
-            sta_content["TPW_VAL"] = tpw_val
-            sta_content["EXTENSION 1 FX"] = extension_fx
-
-            offset += 1
-
-            # Segona extensió del STA
-            if extension_fx == 1:
-                extension_2 = data[offset]
-
-                tsi_ep = (extension_2 >> 7) & 0b1
-                tsi_val = (extension_2 >> 5) & 0b11
-                muo_ep = (extension_2 >> 4) & 0b1
-                muo_val = (extension_2 >> 3) & 0b1
-                rwc_ep = (extension_2 >> 2) & 0b1
-                rwc_val = (extension_2 >> 1) & 0b1
-                extension_2_fx = extension_2 & 0b1
-
-                sta_content["TSI_EP"] = tsi_ep
-                sta_content["TSI_VAL"] = tsi_val
-                sta_content["MUO_EP"] = muo_ep
-                sta_content["MUO_VAL"] = muo_val
-                sta_content["RWC_EP"] = rwc_ep
-                sta_content["RWC_VAL"] = rwc_val
-                sta_content["EXTENSION 2 FX"] = extension_2_fx
-
-                offset += 1
-
-                # Tercera extensió del STA
-                if extension_2_fx == 1:
-                    extension_3 = data[offset]
-
-                    daa_ep = (extension_3 >> 7) & 0b1
-                    daa_val = (extension_3 >> 5) & 0b11
-                    df17ca_ep = (extension_3 >> 4) & 0b1
-                    df17ca_val = (extension_3 >> 1) & 0b111
-                    extension_3_fx = extension_3 & 0b1
-
-                    sta_content["DAA_EP"] = daa_ep
-                    sta_content["DAA_VAL"] = daa_val
-                    sta_content["DF17CA_EP"] = df17ca_ep
-                    sta_content["DF17CA_VAL"] = df17ca_val
-                    sta_content["EXTENSION 3 FX"] = extension_3_fx
-
-                    offset += 1
-
-                    # Quarta extensió del STA
-                    if extension_3_fx == 1:
-                        extension_4 = data[offset]
-
-                        svh_ep = (extension_4 >> 7) & 0b1
-                        svh_val = (extension_4 >> 5) & 0b11
-                        catc_ep = (extension_4 >> 4) & 0b1
-                        catc_val = (extension_4 >> 1) & 0b111
-                        extension_4_fx = extension_4 & 0b1
-
-                        sta_content["SVH_EP"] = svh_ep
-                        sta_content["SVH_VAL"] = svh_val
-                        sta_content["CATC_EP"] = catc_ep
-                        sta_content["CATC_VAL"] = catc_val
-                        sta_content["EXTENSION 4 FX"] = extension_4_fx
-
-                        offset += 1
-
-                        # Cinquena extensió del STA
-                        if extension_4_fx == 1:
-                            extension_5 = data[offset]
-
-                            tao_ep = (extension_5 >> 7) & 0b1
-                            tao_val = (extension_5 >> 2) & 0b11111
-                            extension_5_fx = extension_5 & 0b1
-
-                            sta_content["TAO_EP"] = tao_ep
-                            sta_content["TAO_VAL"] = tao_val
-                            sta_content["EXTENSION 5 FX"] = extension_5_fx
-
-                            offset += 1
-
-                            # No hi ha més extensions definides, però si FX = 1 les saltem igualment
-                            # perquè el TNH i el MES es llegeixin des del lloc correcte.
-                            while extension_5_fx:
-                                extension = data[offset]
-                                offset += 1
-                                sta_content["UNDEFINED EXTENSIONS"] = sta_content.get("UNDEFINED EXTENSIONS", 0) + 1
-                                extension_5_fx = extension & 0b1
-
-        subfields.append(DataItemSubfield(pos=5, name="STA",content=sta_content))
-
-    # Bit 2 - TNH: rumb respecte al nord geogràfic
-    if items_indicator & 0b00000010:
-        value = int.from_bytes(data[offset:offset + 2], byteorder="big")
-
-        true_north_heading = value * (360.0 / (2 ** 16))
-
-        subfields.append(DataItemSubfield(pos=6,name="TNH",content=true_north_heading))
-
-        offset += 2
-
-    # Bit 1 - MES: dades militars
-    if items_indicator & 0b00000001:
-
-        # Primer byte: diu quins subcamps del MES hi ha
-        primary = data[offset]
-
-        sum_present = (primary >> 7) & 0b1
-        pno_present = (primary >> 6) & 0b1
-        em1_present = (primary >> 5) & 0b1
-        xp_present = (primary >> 4) & 0b1
-        fom_present = (primary >> 3) & 0b1
-        m2_present = (primary >> 2) & 0b1
-        fx = primary & 0b1
-
-        mes_content = {"SUM": sum_present, "PNO": pno_present, "EM1": em1_present, "XP": xp_present, "FOM": fom_present, "M2": m2_present, "FX": fx }
-
-        offset += 1
-
-
-        while fx:
-            extension = data[offset]
-            offset += 1
-            if extension & 0xFE:
-                mes_content["UNDEFINED SUBFIELDS"] = 1
-            fx = extension & 0b1
-
-
-        if sum_present == 1:
-            value = data[offset]
-
-            m5 = (value >> 7) & 0b1
-            id_flag = (value >> 6) & 0b1
-            da = (value >> 5) & 0b1
-            m1 = (value >> 4) & 0b1
-            m2 = (value >> 3) & 0b1
-            m3 = (value >> 2) & 0b1
-            mc = (value >> 1) & 0b1
-            po = value & 0b1
-
-            mes_content["SUM_CONTENT"] = {"M5": m5, "ID": id_flag, "DA": da, "M1": m1, "M2": m2, "M3": m3, "MC": mc, "PO": po}
-
-            offset += 1
-
-
-        if pno_present == 1:
-            value = int.from_bytes(data[offset:offset + 4],byteorder="big")
-
-            pin = (value >> 16) & 0x3FFF
-            national_origin = value & 0x07FF
-
-            mes_content["PNO_CONTENT"] = {"PIN": pin,"NATIONAL ORIGIN": national_origin}
-
-            offset += 4
-
-        # Subcamp 3 - codi Mode 1 estès
-        if em1_present == 1:
-            value = int.from_bytes(data[offset:offset + 2],byteorder="big")
-
-            v = (value >> 15) & 0b1
-            l = (value >> 13) & 0b1
-
-            mode_1 = value & 0x0FFF
-
-            a = (mode_1 >> 9) & 0b111
-            b = (mode_1 >> 6) & 0b111
-            c = (mode_1 >> 3) & 0b111
-            d = mode_1 & 0b111
-
-            code = f"{a}{b}{c}{d}"
-
-            mes_content["EM1_CONTENT"] = {"V": v, "L": l, "Code": code}
-
-            offset += 2
-
-        # Subcamp 4 - presència del pols X
-        if xp_present == 1:
-            value = data[offset]
-
-            xp = (value >> 5) & 0b1
-            x5 = (value >> 4) & 0b1
-            xc = (value >> 3) & 0b1
-            x3 = (value >> 2) & 0b1
-            x2 = (value >> 1) & 0b1
-            x1 = value & 0b1
-
-            mes_content["XP_CONTENT"] = {"XP": xp, "X5": x5,"XC": xc,"X3": x3,"X2": x2,"X1": x1}
-
-            offset += 1
-
-        # Subcamp 5 - figura de mèrit (qualitat)
-        if fom_present == 1:
-            value = data[offset]
-
-            fom = value & 0b00011111
-
-            mes_content["FOM_CONTENT"] = {"FOM": fom}
-
-            offset += 1
-
-        # Subcamp 6 - codi Mode 2
-        if m2_present == 1:
-            value = int.from_bytes(data[offset:offset + 2], byteorder="big")
-
-            v = (value >> 15) & 0b1
-            l = (value >> 13) & 0b1
-
-            mode_2 = value & 0x0FFF
-
-            a = (mode_2 >> 9) & 0b111
-            b = (mode_2 >> 6) & 0b111
-            c = (mode_2 >> 3) & 0b111
-            d = mode_2 & 0b111
-
-            code = f"{a}{b}{c}{d}"
-
-            mes_content["M2_CONTENT"] = {"V": v, "L": l, "Code": code }
-
-            offset += 2
-
-        subfields.append(DataItemSubfield(pos=7, name="MES", content=mes_content))
-
-    return subfields, offset
+    value = int.from_bytes(data[2:4], byteorder="big")
+    # El BPS es compta a partir de 800 hPa, en passos de 0,1 hPa.
+    bps = 800 + (value & 0x0FFF) * 0.1
+    return DataItem(item_type, [DataItemSubfield(pos=0, name="BPS", content=bps)])
 
 ######################  CAT048
 ######################  CAT048
@@ -2834,6 +2418,19 @@ def is_cat048_mode_s_report(report_type: object) -> bool:
         - True si és Mode S, False en cas contrari.
     """
     return isinstance(report_type, int) and 4 <= report_type <= 7
+
+
+def is_cat048_pure_blanc_report(report_type: object) -> bool:
+    """
+    Comprova si el tipus de detecció (TYP de l'I048/020) correspon a un blanc pur (valors del 0 al 3, és a dir, tot el que no és Mode S).
+
+    Inputs:
+        - report_type: el valor de TYP.
+
+    Outputs:
+        - True si és un blanc pur, False en cas contrari.
+    """
+    return isinstance(report_type, int) and 0 <= report_type <= 3
 
 
 # Posició i alçada del radar de Barcelona

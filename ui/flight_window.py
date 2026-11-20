@@ -601,8 +601,14 @@ class FlightWindow(QMainWindow):
 
     def refresh_asterix_messages_view(self) -> None:
         messages, message_numbers = self.filtered_numbered_asterix_messages()
+        # Els filtres de tipus de blanc treballen per registre (un missatge pot portar
+        # diversos registres), així que també es mostra el recompte de registres: és el
+        # que quadra exactament entre "Mostra" i "Elimina".
+        shown_records = sum(len(message.records) for message in messages)
+        total_records = sum(len(message.records) for message in self.asterix_messages)
         self.asterix_messages_count.setText(
             f"Missatges mostrats: {len(messages)} / {len(self.asterix_messages)}"
+            f"  ·  Registres: {shown_records} / {total_records}"
         )
         model = AsterixMessagesTableModel(
             messages, message_numbers, self.asterix_columns, self.asterix_table
@@ -697,11 +703,24 @@ class FlightWindow(QMainWindow):
         if not file_path.suffix:
             file_path = file_path.with_suffix(".csv")
 
+        # Només les columnes de les categories marcades al filtre (les comunes i les WGS84,
+        # que tenen categoria None, es mantenen sempre). Sense cap categoria marcada, totes.
+        categories = {
+            category
+            for category, checkbox in self.asterix_category_filters.items()
+            if checkbox.isChecked()
+        }
+        columns = [
+            column
+            for column in self.asterix_columns
+            if not categories or column[0] is None or column[0] in categories
+        ]
+
         self.export_csv_button.setEnabled(False)
         self.set_busy(True)
         thread = QThread(self)
         worker = AsterixCsvWorker(
-            messages, self.asterix_columns, file_path
+            messages, columns, file_path
         )
         worker.moveToThread(thread)
         worker.succeeded.connect(self.on_csv_export_success)

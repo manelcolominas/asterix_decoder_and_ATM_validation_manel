@@ -11,9 +11,8 @@ from asterix_decoder import (
     CategoryMessage,
     DataItemType,
     get_item_values,
-    is_cat048_aircraft_report,
     is_cat048_fixed_transponder_report,
-    is_cat048_mode_s_report,
+    is_cat048_pure_blanc_report,
 )
 from csv_export import (
     CsvColumn,
@@ -78,9 +77,7 @@ def cat048_target_type(record) -> tuple[bool, bool]:
     report_origin = report_descriptor.get("RAB") if report_descriptor else None
     mode_3a_values = get_item_values(record, DataItemType.I048_070.value)
     mode_3a = mode_3a_values.get("MODE 3A") if mode_3a_values else None
-    is_pure_blanc = is_cat048_aircraft_report(
-        report_type
-    ) and not is_cat048_mode_s_report(report_type)
+    is_pure_blanc = is_cat048_pure_blanc_report(report_type)
     is_fixed_transponder = is_cat048_fixed_transponder_report(
         report_origin, mode_3a
     )
@@ -132,8 +129,11 @@ def filter_numbered_asterix_messages(
     # that each kept message has in the original list.
     # Category filter: keeps whole messages of the selected categories (all
     # when none is selected). The target type filters only apply to CAT048
-    # records: "show" keeps only the selected types (OR between them) and
-    # "hide" drops them; CAT021 records are never affected by them.
+    # messages: "show" keeps only the selected types (OR between them) and
+    # "hide" drops them; "show" also leaves out every non-CAT048 message, and
+    # "hide" never removes CAT021 messages. Pure
+    # blanc works on whole messages (any record with TYP 0-3); fixed
+    # transponder works record by record.
     show_types = show_pure_blanc or show_fixed_transponder
     hide_types = hide_pure_blanc or hide_fixed_transponder
     filter_target_type = show_types or hide_types
@@ -150,6 +150,10 @@ def filter_numbered_asterix_messages(
     for number, message in enumerate(messages, start=1):
         if categories and message.category not in categories:
             continue
+        # Els tipus de blanc (blanc pur, transponedor fix) només existeixen a CAT048:
+        # si es demana mostrar-ne algun, els missatges d'altres categories no hi surten.
+        if show_types and message.category is not CategoryMessage.CAT048:
+            continue
 
         if not filter_records:
             filtered_messages.append(message)
@@ -159,6 +163,17 @@ def filter_numbered_asterix_messages(
         type_applies = (
             filter_target_type and message.category is CategoryMessage.CAT048
         )
+        # Blanc pur es decideix per missatge sencer: un missatge CAT048 és blanc pur si
+        # algun dels seus registres té TYP = 0, 1, 2 o 3. "Mostra" el manté complet i
+        # "Elimina" el treu complet, així els dos filtres són complementaris.
+        message_is_pure_blanc = (
+            type_applies
+            and (show_pure_blanc or hide_pure_blanc)
+            and any(cat048_target_type(record)[0] for record in message.records)
+        )
+        if hide_pure_blanc and message_is_pure_blanc:
+            continue
+
         records = []
         for record in message.records:
             if filter_target_identification:
@@ -167,15 +182,13 @@ def filter_numbered_asterix_messages(
                     continue
 
             if type_applies:
-                is_pure_blanc, is_fixed_transponder = cat048_target_type(record)
+                is_fixed_transponder = cat048_target_type(record)[1]
                 if show_types and not (
-                    (show_pure_blanc and is_pure_blanc)
+                    (show_pure_blanc and message_is_pure_blanc)
                     or (show_fixed_transponder and is_fixed_transponder)
                 ):
                     continue
-                if (hide_pure_blanc and is_pure_blanc) or (
-                    hide_fixed_transponder and is_fixed_transponder
-                ):
+                if hide_fixed_transponder and is_fixed_transponder:
                     continue
             records.append(record)
 
