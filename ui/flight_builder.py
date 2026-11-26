@@ -7,9 +7,7 @@ from flight_extractors import (
     get_altitude,
     get_ground_speed,
     get_heading,
-    get_indicated_altitude,
     get_item_values,
-    get_qnh_hpa,
     get_timestamp,
     get_track_id,
     get_vertical_rate,
@@ -21,7 +19,6 @@ from asterix_decoder import (
     cat048_polar_to_wgs84,
     is_cat048_fixed_transponder_report,
     is_cat048_mode_s_report,
-    is_standard_qnh,
 )
 
 FIXED_TRANSPONDER_TRACK_ID = "fixed-transponder"
@@ -37,10 +34,6 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
     Records without a usable aircraft identity are skipped.
     """
     flights_by_id: dict[tuple[CategoryMessage, str], Flight] = {}
-    previous_qnh_by_track: dict[tuple[CategoryMessage, str], float] = {}
-    previous_indicated_altitude_by_track: dict[
-        tuple[CategoryMessage, str], float
-    ] = {}
 
     for message in messages:
         for record in message.records:
@@ -89,40 +82,11 @@ def build_flights(messages: list[AsterixMessage]) -> list[Flight]:
                 )
 
             latitude = longitude = None
-            indicated_altitude_ft = get_indicated_altitude(
-                message.category, item_values
-            )
-            qnh_hpa = get_qnh_hpa(message.category, item_values)
-            previous_qnh_hpa = previous_qnh_by_track.get(source_key)
-            qnh_override = None
-            if indicated_altitude_ft is not None:
-                if qnh_hpa is not None:
-                    if is_standard_qnh(qnh_hpa):
-                        if indicated_altitude_ft < 6000:
-                            qnh_override = previous_qnh_hpa
-                    else:
-                        previous_qnh_by_track[source_key] = qnh_hpa
-
-            altitude = get_altitude(
-                message.category, record, qnh_hpa_override=qnh_override
-            )
+            # La correcció QNH ja la fa el pipeline (add_corrected_altitudes), igual que al CSV.
+            altitude = get_altitude(message.category, item_values)
             ground_speed = get_ground_speed(message.category, item_values)
             heading = get_heading(message.category, item_values)
             vertical_rate = get_vertical_rate(message.category, item_values)
-            if indicated_altitude_ft is not None:
-                previous_indicated_altitude = (
-                    previous_indicated_altitude_by_track.get(source_key)
-                )
-                if (
-                    indicated_altitude_ft >= 6000
-                    and previous_indicated_altitude is not None
-                    and previous_indicated_altitude < 6000
-                    and is_standard_qnh(qnh_hpa)
-                ):
-                    previous_qnh_by_track.pop(source_key, None)
-                previous_indicated_altitude_by_track[source_key] = (
-                    indicated_altitude_ft
-                )
             if message.category == CategoryMessage.CAT021:
                 position_values = item_values.get("I021/131", {})
                 latitude = position_values.get("LATITUDE")

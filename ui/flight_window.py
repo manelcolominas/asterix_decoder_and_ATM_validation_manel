@@ -70,7 +70,7 @@ from csv_export import CsvColumn
 class FlightWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Seguiment de vols ASTERIX")
+        self.setWindowTitle("Descodificador de missatges ASTERIX i visualitzador de vols")
         self.resize(1440, 900)
 
         self.flights_with_history: list[tuple[Flight, list[TrackPoint]]] = []
@@ -123,14 +123,13 @@ class FlightWindow(QMainWindow):
         sidebar.setMinimumWidth(280)
         sidebar_layout = QVBoxLayout(sidebar)
 
-        title = QLabel("Seguiment de vols ASTERIX")
+        title = QLabel("Descodificador de missatges ASTERIX i visualitzador de vols")
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setWordWrap(True)
         sidebar_layout.addWidget(title)
         aircraft_note = QLabel(
-            "Tria o arrossega fitxers ASTERIX a la finestra. La companyia "
-            "s'infereix de l'indicatiu quan es reconeix. El model de l'avió "
-            "és només visual: aquestes dades no l'identifiquen. En CAT048 "
-            "només es mostren informes amb resposta SSR/Mode S."
+            "Tria o arrossega fitxers ASTERIX a la finestra. De CAT048 "
+            "només es mostren els plots Mode S i el transponder fix."
         )
         aircraft_note.setWordWrap(True)
         sidebar_layout.addWidget(aircraft_note)

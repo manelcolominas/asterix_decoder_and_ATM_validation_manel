@@ -7,7 +7,7 @@ import bootstrap_path  # noqa: F401  (makes `asterix_decoder` and `csv_export` i
 from asterix_decoder import (
     CategoryMessage,
     DataRecord,
-    calculate_qnh_corrected_altitude,
+    CORRECTED_ALTITUDE_SUBFIELDS,
     record_time_seconds,
 )
 
@@ -87,20 +87,22 @@ def get_qnh_hpa(
 
 def get_altitude(
     category: CategoryMessage,
-    record: DataRecord,
-    qnh_hpa_override: float | None = None,
+    item_values: dict[str, dict[str, Any]],
 ) -> float | None:
-    indicated_altitude_ft = get_indicated_altitude(
-        category, get_item_values(record)
-    )
+    """Altitude to plot: the QNH-corrected value computed by the decoding
+    pipeline (add_corrected_altitudes, the same one exported to the CSV),
+    falling back to the indicated (pressure) altitude when there is none
+    (above the transition altitude or with no known QNH)."""
+    indicated_altitude_ft = get_indicated_altitude(category, item_values)
     if indicated_altitude_ft is None:
         return None
 
-    corrected_altitude_ft = calculate_qnh_corrected_altitude(
-        category, record, qnh_hpa_override
-    )
-    if corrected_altitude_ft is not None:
-        return corrected_altitude_ft
+    target = CORRECTED_ALTITUDE_SUBFIELDS.get(category)
+    if target is not None:
+        item_type, _, subfield_name = target
+        corrected_altitude_ft = item_values.get(item_type.value, {}).get(subfield_name)
+        if isinstance(corrected_altitude_ft, (int, float)):
+            return float(corrected_altitude_ft)
     return indicated_altitude_ft
 
 

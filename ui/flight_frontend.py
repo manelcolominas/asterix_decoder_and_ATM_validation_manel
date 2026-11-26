@@ -11,7 +11,7 @@ from flight_window import FlightWindow
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Seguiment de vols ASTERIX")
+    app.setApplicationName("Descodificador de missatges ASTERIX i visualitzador de vols")
     try:
         window = FlightWindow()
     except (OSError, ValueError) as error:

@@ -665,7 +665,7 @@ def decode_asterix_messages(data: bytes) -> list[AsterixMessage]:
 
 def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     """
-    Com decode_asterix_messages però, a més, només es queda amb els registres dels avions que són dins la zona d'interès. Els registres CAT021 sense latitud/longitud es descarten sempre; els CAT048 sense posició es queden.
+    Com decode_asterix_messages però, a més, només es queda amb els registres que són dins la zona d'interès. Els registres CAT021 de terra o sense latitud/longitud es descarten sempre; els CAT048 sense posició es queden.
 
     Inputs:
         - data: els bytes del fitxer ASTERIX.
@@ -677,18 +677,15 @@ def decode_asterix_messages_in_region(data: bytes) -> list[AsterixMessage]:
     gc.disable()
     try:
         messages: list[AsterixMessage] = []
-        # MOTIU (set): hem de mirar contínuament si un avió és dins la zona; amb un conjunt és instantani.
-        aircraft_in_region: set[str] = set()
         # (variable local): llegir una variable local és més ràpid que una global. Dins de bucles
         # molt repetits copiem les globals que fem servir a variables locals.
         category_by_value = CATEGORY_BY_VALUE
-        # MOTIU: la part pesada (descodificar i classificar) es fa en paral·lel, però la decisió final s'ha
-        # de prendre aquí, en ordre, perquè depèn del que ha passat abans (si l'avió ja era dins la zona).
-        for _, prefiltered, build_record in iter_region_chunks(data):
-            for category_value, length, entries in prefiltered:
-                records = [build_record(record) for decision, aircraft_id, record in entries if apply_region_decision( decision, aircraft_id, aircraft_in_region)]
-                if records:
-                    messages.append(AsterixMessage(category_by_value[category_value], length, records))
+        # MOTIU: la decisió de cada registre només depèn del mateix registre (no de si l'avió ja era
+        # dins la zona abans), així que tot el filtre es fa dins de cada tros, en paral·lel. Aquí només
+        # reconstruïm els registres que s'hi han quedat, mantenint l'ordre del fitxer.
+        for filtered, build_record in iter_region_chunks(data):
+            for category_value, length, records in filtered:
+                messages.append(AsterixMessage(category_by_value[category_value], length, [build_record(record) for record in records]))
         return messages
     finally:
         if gc_was_enabled:
@@ -781,24 +778,22 @@ REGION_OUTSIDE = 3
 REGION_NO_POSITION = 4
 
 
-def classify_region_record(category: CategoryMessage, record: DataRecord) -> tuple[int, str | None]:
+def classify_region_record(category: CategoryMessage, record: DataRecord) -> int:
     """
-    Mira un registre i decideix on és l'avió: a terra, dins la zona, fora de la zona, sense posició o si s'ha de quedar sempre. També en treu un identificador de l'avió.
+    Mira un registre i decideix on és l'avió: a terra, dins la zona, fora de la zona, sense posició o si s'ha de quedar sempre.
 
     Inputs:
         - category: la categoria del registre.
         - record: el registre a classificar.
 
     Outputs:
-        - Una tupla (decisió, identificador de l'avió o None).
+        - La decisió (una de les constants REGION_*).
     """
     if is_cat021_ground_record(category, record):
-        return REGION_GROUND, None
+        return REGION_GROUND
 
     identity_types = (CAT021_REGION_IDENTITY_ITEMS if category == CategoryMessage.CAT021 else CAT048_REGION_IDENTITY_ITEMS)
     identity_items = {field.item.item_type: field.item for field in record.fields if field.item.item_type in identity_types}
-
-    aircraft_id = region_aircraft_id(category, identity_items)
 
     coordinates = None
     if category == CategoryMessage.CAT021:
@@ -814,39 +809,15 @@ def classify_region_record(category: CategoryMessage, record: DataRecord) -> tup
         coordinates = cat048_position(identity_items)
 
     if coordinates is None:
-        decision = (REGION_ALWAYS_KEPT if category == CategoryMessage.CAT048 else REGION_NO_POSITION)
-    elif is_inside_region(*coordinates):
-        decision = REGION_INSIDE
-    else:
-        decision = REGION_OUTSIDE
-    return decision, aircraft_id
+        # CAT048 sense posició es queda; CAT021 sense latitud/longitud no es pot situar i es descarta.
+        return REGION_ALWAYS_KEPT if category == CategoryMessage.CAT048 else REGION_NO_POSITION
+    if is_inside_region(*coordinates):
+        return REGION_INSIDE
+    return REGION_OUTSIDE
 
 
-def apply_region_decision(decision: int, aircraft_id: str | None, aircraft_in_region: set[str]) -> bool:
-    """
-    Aplica la decisió de classify_region_record: diu si el registre es queda o no, i actualitza la llista d'avions que ara mateix són dins la zona.
-
-    Inputs:
-        - decision: la decisió presa (dins, fora, sense posició...).
-        - aircraft_id: l'identificador de l'avió (o None).
-        - aircraft_in_region: conjunt d'avions que són dins la zona (es modifica).
-
-    Outputs:
-        - True si el registre s'ha de quedar, False si s'ha de descartar.
-    """
-    if decision == REGION_INSIDE:
-        if aircraft_id is not None:
-            aircraft_in_region.add(aircraft_id)
-        return True
-    if decision == REGION_OUTSIDE:
-        if aircraft_id is not None:
-            aircraft_in_region.discard(aircraft_id)
-        return False
-    # CAT021 sense latitud/longitud: no es pot saber si és dins la zona, així que sempre es descarta
-    # (abans es quedava si l'avió s'havia vist dins la zona, però això barrejava els dos criteris).
-    if decision == REGION_NO_POSITION:
-        return False
-    return decision == REGION_ALWAYS_KEPT
+# Decisions del filtre de zona amb què el registre es queda
+REGION_KEPT_DECISIONS = frozenset({REGION_INSIDE, REGION_ALWAYS_KEPT})
 
 
 def is_cat021_ground_record(category: CategoryMessage, record: DataRecord) -> bool:
@@ -1037,51 +1008,42 @@ def iter_decoded_chunks(data: bytes) -> Iterator[list[AsterixMessage]]:
             yield load_message_chunk_from_transfer(payload)
 
 
-def prefilter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
+def filter_region_messages(messages: list[AsterixMessage]) -> list[tuple]:
     """
-    Fa una primera passada del filtre de zona: classifica cada registre i ja descarta els que segur que no calen. La decisió final es pren després, en ordre, perquè depèn dels avions que hi ha dins la zona.
+    Aplica el filtre de zona a un tros: classifica cada registre i només es queda amb els que són dins la zona (o els CAT048 sense posició). Els registres de terra, de fora o CAT021 sense posició es descarten.
 
     Inputs:
         - messages: la llista de missatges d'un tros.
 
     Outputs:
-        - Una llista amb (categoria, mida, entrades) per a cada missatge que té alguna cosa útil.
+        - Una llista amb (valor de la categoria, mida, registres que es queden) per a cada missatge que conserva algun registre.
     """
-    prefiltered = []
+    kept_decisions = REGION_KEPT_DECISIONS
+    filtered = []
     for message in messages:
         category = message.category
-        entries = []
-        for record in message.records:
-            decision, aircraft_id = classify_region_record(category, record)
-            if decision == REGION_INSIDE or decision == REGION_ALWAYS_KEPT:
-                entries.append((decision, aircraft_id, record))
-            elif aircraft_id is None:
-                continue
-            elif decision == REGION_OUTSIDE:
-                entries.append((decision, aircraft_id, None))
-            # REGION_NO_POSITION (CAT021 sense lat/long) es descarta sempre: no cal enviar-lo.
-        if entries:
-            prefiltered.append((category.value, message.length, entries))
-    return prefiltered
+        records = [record for record in message.records if classify_region_record(category, record) in kept_decisions]
+        if records:
+            filtered.append((category.value, message.length, records))
+    return filtered
 
 
-def decode_region_chunk_for_transfer(chunk: bytes) -> tuple[int, bytes]:
+def decode_region_chunk_for_transfer(chunk: bytes) -> bytes:
     """
-    S'executa en els processos de treball: descodifica un tros, hi aplica el prefiltre de zona i ho empaqueta en bytes per enviar-ho al procés principal.
+    S'executa en els processos de treball: descodifica un tros, hi aplica el filtre de zona i ho empaqueta en bytes per enviar-ho al procés principal.
 
     Inputs:
         - chunk: un tros de bytes amb missatges.
 
     Outputs:
-        - Una tupla (nombre de missatges, dades empaquetades).
+        - Els registres que es queden, empaquetats en bytes.
     """
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
-        messages = decode_message_chunk(chunk)
-        prefiltered = prefilter_region_messages(messages)
-        encoded = [(category_value, length, [(decision, aircraft_id, None if record is None else encode_record(record)) for decision, aircraft_id, record in entries]) for category_value, length, entries in prefiltered ]
-        return len(messages), marshal.dumps(encoded)
+        filtered = filter_region_messages(decode_message_chunk(chunk))
+        encoded = [(category_value, length, [encode_record(record) for record in records]) for category_value, length, records in filtered]
+        return marshal.dumps(encoded)
     finally:
         if gc_was_enabled:
             gc.enable()
@@ -1102,26 +1064,25 @@ def keep_record(record: DataRecord) -> DataRecord:
     return record
 
 
-def iter_region_chunks(data: bytes) -> Iterator[tuple[int, list[tuple], Any]]:
+def iter_region_chunks(data: bytes) -> Iterator[tuple[list[tuple], Any]]:
     """
-    Com iter_decoded_chunks però per al filtre de zona: descodifica per trossos (en paral·lel si el fitxer és gran) i prefiltra cada tros.
+    Com iter_decoded_chunks però per al filtre de zona: descodifica per trossos (en paral·lel si el fitxer és gran) i filtra cada tros.
 
     Inputs:
         - data: els bytes del fitxer.
 
     Outputs:
-        - Un generador que dona (nombre de missatges, entrades prefiltrades, funció per reconstruir registres).
+        - Un generador que dona (missatges filtrats, funció per reconstruir registres).
     """
     if len(data) < PARALLEL_MIN_BYTES:
         for chunk in iter_asterix_chunks(data):
-            messages = decode_message_chunk(chunk)
-            yield len(messages), prefilter_region_messages(messages), keep_record
+            yield filter_region_messages(decode_message_chunk(chunk)), keep_record
         return
 
     with ProcessPoolExecutor() as executor:
         payloads = executor.map(decode_region_chunk_for_transfer, iter_asterix_chunks(data, chunk_size_for(len(data))))
-        for message_count, blob in payloads:
-            yield message_count, marshal.loads(blob), rebuild_record
+        for blob in payloads:
+            yield marshal.loads(blob), rebuild_record
 
 
 def decode_asterix_messages_impl(data: bytes) -> list[AsterixMessage]:
@@ -1252,7 +1213,8 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
     # (0-255) guardem directament la llista d'items que hi ha i com llegir-los. Així, per a cada
     # registre, en lloc de mirar bit a bit i buscar a diversos diccionaris, fem una sola consulta.
     # Fem servir tuples (no llistes) perquè no canvien i són més ràpides i lleugeres.
-    # Els FRN sense definició es marquen amb -1 per saber que el missatge no es pot llegir.
+    # Els FRN sense definició fan servir unknown_item_end, que retorna -1 perquè el missatge es
+    # descarti (no sabem quant ocupa l'item, així que no podem seguir llegint).
     max_frn = max(frn_map, default=0)
     octet_count = (max_frn + 6) // 7
 
@@ -1266,7 +1228,7 @@ def build_fspec_dispatch(category: CategoryMessage) -> tuple[tuple[tuple, ...], 
                     frn = k * 7 + pos
                     entry = entries.get(frn)
                     if entry is None:
-                        entry = (None, None, None, -1, (category, frn), None)
+                        entry = (None, None, None, unknown_item_end, (category, frn), None)
                     row.append(entry)
             per_octet.append(tuple(row))
         table.append(tuple(per_octet))
@@ -1452,6 +1414,21 @@ def length_indicated_item_end(data: bytes, offset: int, end: int, param: None) -
     if length == 0:
         return -1
     return offset + length
+
+
+def unknown_item_end(data: bytes, offset: int, end: int, param: Any) -> int:
+    """
+    Es fa servir per als FRN que no tenen cap Data Item definit (spare o fora de la UAP): com que no
+    sabem quant ocupa l'item, no podem continuar llegint el missatge.
+
+    Inputs:
+        - data, offset, end: no es fan servir.
+        - param: (categoria, FRN), només com a informació.
+
+    Outputs:
+        - Sempre -1, perquè decode_records_message descarti el missatge.
+    """
+    return -1
 
 
 def fixed_item_end(data: bytes, offset: int, end: int, length: int) -> int:
@@ -2641,30 +2618,13 @@ def cat048_position(items: dict[DataItemType, DataItem]) -> tuple[float, float] 
     return cat048_polar_to_wgs84(rho, theta, altitude_ft)
 
 
-# Items que necessitem per saber qui és l'avió i on és (CAT021)
+# Items que necessitem per saber on és l'avió (CAT021): la latitud/longitud
 #    : per classificar un registre només ens interessen uns quants items, així només posem
 # aquests al diccionari en lloc de tots.
-CAT021_REGION_IDENTITY_ITEMS = frozenset(
-    {
-        DataItemType.I021_080,
-        DataItemType.I021_131,
-        DataItemType.I021_170,
-    }
-)
+CAT021_REGION_IDENTITY_ITEMS = frozenset({DataItemType.I021_131})
 
-# Items que necessitem per saber qui és l'avió i on és (CAT048)
-CAT048_REGION_IDENTITY_ITEMS = frozenset(
-    {
-        DataItemType.I048_040,
-        DataItemType.I048_090,
-        DataItemType.I048_020,
-        DataItemType.I048_070,
-        DataItemType.I048_010,
-        DataItemType.I048_161,
-        DataItemType.I048_220,
-        DataItemType.I048_240,
-    }
-)
+# Items que necessitem per saber on és l'avió (CAT048): rho/theta i el nivell de vol
+CAT048_REGION_IDENTITY_ITEMS = frozenset({DataItemType.I048_040, DataItemType.I048_090})
 
 
 def region_aircraft_id(category: CategoryMessage, items: dict[DataItemType, DataItem]) -> str | None:
@@ -2710,61 +2670,6 @@ def region_aircraft_id(category: CategoryMessage, items: dict[DataItemType, Data
         if (isinstance(track_number, int) and isinstance(sac, int) and isinstance(sic, int)):
             return f"cat048:{sac:03d}:{sic:03d}:{track_number}"
     return None
-
-
-def calculate_qnh_corrected_altitude(category: CategoryMessage, record: DataRecord, qnh_hpa_override: float | None = None ) -> float | None:
-    """
-    Calcula l'altitud corregida amb el QNH d'un sol registre. Per sota de 6000 ft, si la pressió no és l'estàndard (1013,25 hPa), suma 30 ft per cada hPa de diferència; per sobre es deixa igual.
-
-    Inputs:
-        - category: la categoria del registre.
-        - record: el registre.
-        - qnh_hpa_override: un QNH per fer servir en lloc del que porta el registre (opcional).
-
-    Outputs:
-        - L'altitud corregida en peus, o None si falten dades.
-    """
-    if category == CategoryMessage.CAT021:
-        altitude_data = get_item_values(record, "I021/145")
-        pressure_data = get_item_values(record, "I021/REF")
-
-        if altitude_data is None or pressure_data is None:
-            return None
-
-        flight_level = altitude_data.get("FLIGHT LEVEL")
-        qnh_hpa = pressure_data.get("BPS")
-
-    elif category == CategoryMessage.CAT048:
-        altitude_data = get_item_values(record, "I048/090")
-        pressure_data = get_item_values(record, "I048/250")
-
-        if altitude_data is None or pressure_data is None:
-            return None
-
-        # Si el nivell de vol no és vàlid o està 'garbled', no el corregim.
-        if altitude_data.get("V") != 0 or altitude_data.get("G") != 0:
-            return None
-
-        flight_level = altitude_data.get("FLIGHT LEVEL")
-        qnh_hpa = pressure_data.get("BAROMETRIC PRESSURE (mb)")
-
-    else:
-        return None
-
-    if qnh_hpa_override is not None:
-        qnh_hpa = qnh_hpa_override
-
-    if not isinstance(flight_level, (int, float)):
-        return None
-    if not isinstance(qnh_hpa, (int, float)):
-        return None
-
-    pressure_altitude_ft = flight_level * 100
-    if pressure_altitude_ft >= 6000:
-        return pressure_altitude_ft
-    if is_standard_qnh(qnh_hpa):
-        return pressure_altitude_ft
-    return pressure_altitude_ft + (qnh_hpa - STANDARD_QNH_HPA) * 30
 
 
 def is_standard_qnh(qnh_hpa: float | None) -> bool:
