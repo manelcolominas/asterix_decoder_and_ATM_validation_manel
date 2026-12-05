@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+import multiprocessing
+import os
 import signal
 import sys
+
+# A l'.exe sense consola, sys.stdout i sys.stderr són None i l'aplicació es tancava sola als pocs
+# segons. Els redirigim a 'devnull' perquè qualsevol escriptura no la faci caure.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -32,4 +41,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Necessari a l'.exe (PyInstaller): la descodificació en paral·lel crea processos fills que
+    # tornen a executar aquest fitxer; freeze_support() fa que facin la feina en lloc d'obrir
+    # una altra finestra. Fora de l'.exe no fa res.
+    multiprocessing.freeze_support()
     raise SystemExit(main())

@@ -23,6 +23,12 @@ Aplicació d'escriptori en Python que **llegeix fitxers binaris ASTERIX (CAT021 
 
 ## 1. Requisits i instal·lació
 
+### Opció A: executable de Windows (recomanada)
+
+L'executable **`AsterixDecoder.exe`** es lliura juntament amb el projecte. Només cal fer-hi doble clic, no cal instal·lar res. És un sol fitxer d'uns 50 MB que porta Python, Qt i tot el codi a dins. La primera vegada triga uns segons a obrir-se, perquè es descomprimeix en una carpeta temporal. Només cal connexió a Internet per veure el fons satèl·lit del mapa.
+
+### Opció B: des del codi font
+
 | Requisit | Detall |
 |---|---|
 | Python | 3.10 o superior (provat amb 3.14) |
@@ -46,7 +52,6 @@ python ui/flight_frontend.py
 ```bash
 python main.py
 ```
-
 ## 3. Estructura del projecte
 
 ```
@@ -54,8 +59,7 @@ asterix_decoder.py        Nucli: model de dades, lectura binària, descodificaci
                           filtres (terra, regió, blanc pur, transponder fix), conversió radar→WGS84,
                           correcció QNH.
 csv_export.py             Columnes, format dels valors i escriptura del CSV (també l'usa la taula).
-main.py                   Execució sense interfície.
-not interesting data items  Llista dels Data Items que només se salten (i la seva mida).
+main.py                   Execució sense interfície.not interesting data items  Llista dels Data Items que només se salten (i la seva mida).
 ui/
   flight_frontend.py      Punt d'entrada de l'aplicació gràfica.
   flight_window.py        Finestra principal: botons, filtres, reproducció, exportació.
