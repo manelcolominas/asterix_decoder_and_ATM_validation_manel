@@ -23,11 +23,7 @@ Aplicació d'escriptori en Python que **llegeix fitxers binaris ASTERIX (CAT021 
 
 ## 1. Requisits i instal·lació
 
-### Opció A: executable de Windows (recomanada)
-
-L'executable **`AsterixDecoder.exe`** es lliura juntament amb el projecte. Només cal fer-hi doble clic, no cal instal·lar res. És un sol fitxer d'uns 50 MB que porta Python, Qt i tot el codi a dins. La primera vegada triga uns segons a obrir-se, perquè es descomprimeix en una carpeta temporal. Només cal connexió a Internet per veure el fons satèl·lit del mapa.
-
-### Opció B: des del codi font
+Amb l'executable `AsterixDecoder.exe` no cal instal·lar res (vegeu el [punt 2](#2-com-sexecuta)). Per executar el programa des del codi font cal:
 
 | Requisit | Detall |
 |---|---|
@@ -41,7 +37,18 @@ pip install PySide6
 
 ## 2. Com s'executa
 
-**Aplicació gràfica (ús normal):**
+### Opció A: executable de Windows (recomanada)
+
+**`AsterixDecoder.exe`** es lliura amb el projecte i funciona a Windows 10/11 de 64 bits **sense instal·lar res**: porta Python, Qt i tot el codi a dins.
+
+- Fes-hi doble clic i, quan s'obri la finestra, tria o arrossega un fitxer `.ast` (vegeu el [manual d'usuari](#5-manual-dusuari)).
+- Tarda uns segons a obrir-se.
+- Si Windows mostra l'avís "Windows ha protegit l'equip", prem **"Més informació" → "Executa igualment"**.
+- Només cal Internet per veure el fons satèl·lit del mapa.
+
+### Opció B: des del codi font
+
+**Aplicació gràfica:**
 
 ```bash
 python ui/flight_frontend.py
@@ -52,6 +59,7 @@ python ui/flight_frontend.py
 ```bash
 python main.py
 ```
+
 ## 3. Estructura del projecte
 
 ```
