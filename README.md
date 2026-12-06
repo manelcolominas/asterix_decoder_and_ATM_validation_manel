@@ -1,5 +1,7 @@
 # Descodificador ASTERIX i visualitzador de vols
 
+**Repositori:** https://github.com/manelcolominas/asterix_decoder_and_ATM_validation_manel.git
+
 Aplicació d'escriptori en Python que **llegeix fitxers binaris ASTERIX (CAT021 – ADS-B i CAT048 – radar Mode S)**, en descodifica els Data Items demanats, calcula la posició WGS84 de cada detecció i l'altitud corregida amb el QNH, i ho presenta de tres maneres:
 
 1. **Mapa** amb imatge satèl·lit on es reprodueixen les trajectòries dels avions en el temps.
