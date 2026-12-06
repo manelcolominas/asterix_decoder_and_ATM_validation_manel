@@ -1,3 +1,11 @@
+# ---------------------------------------------------------------------------
+# Descodificador ASTERIX i visualitzador de vols - PGTA (UPC)
+# Ús d'IA: en el desenvolupament d'aquest codi s'han fet servir eines
+# d'intel·ligència artificial (Claude d'Anthropic, GitHub Copilot i Codex
+# d'OpenAI) com a suport per escriure, revisar, optimitzar i documentar el
+# codi. L'equip del projecte n'ha revisat el resultat.
+# ---------------------------------------------------------------------------
+
 """
 Exportació dels missatges ASTERIX descodificats a CSV: quines columnes hi ha, com es mostren els valors
 (codis en text, hores, decimals amb coma) i l'escriptura del fitxer. La taula de missatges de la

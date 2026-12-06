@@ -1,3 +1,11 @@
+# ---------------------------------------------------------------------------
+# Descodificador ASTERIX i visualitzador de vols - PGTA (UPC)
+# Ús d'IA: en el desenvolupament d'aquest codi s'han fet servir eines
+# d'intel·ligència artificial (Claude d'Anthropic, GitHub Copilot i Codex
+# d'OpenAI) com a suport per escriure, revisar, optimitzar i documentar el
+# codi. L'equip del projecte n'ha revisat el resultat.
+# ---------------------------------------------------------------------------
+
 """
 Descodificació dels fitxers ASTERIX (CAT021 i CAT048): model de dades, lectura dels Data Items,
 descodificació en paral·lel, filtres de regió i d'avions a terra, conversió de les posicions del radar
