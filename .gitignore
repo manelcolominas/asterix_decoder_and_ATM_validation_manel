@@ -4,3 +4,4 @@ __pycache__/
 inputs/
 build/
 dist/
+asterix_decoder.spec
