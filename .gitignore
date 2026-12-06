@@ -2,3 +2,6 @@
 .idea/
 __pycache__/
 inputs/
+build/
+dist/
+asterix_decoder.spec
