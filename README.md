@@ -23,8 +23,6 @@ Aplicació d'escriptori en Python que **llegeix fitxers binaris ASTERIX (CAT021 
 
 ## 1. Requisits i instal·lació
 
-Amb l'executable `AsterixDecoder.exe` no cal instal·lar res (vegeu el [punt 2](#2-com-sexecuta)). Per executar el programa des del codi font cal:
-
 | Requisit | Detall |
 |---|---|
 | Python | 3.10 o superior (provat amb 3.14) |
@@ -39,7 +37,7 @@ pip install PySide6
 
 ### Opció A: executable de Windows (recomanada)
 
-**`AsterixDecoder.exe`** es lliura amb el projecte i funciona a Windows 10/11 de 64 bits **sense instal·lar res**: porta Python, Qt i tot el codi a dins.
+**`AsterixDecoder.exe`** es lliura amb la carpeta que s'entrenga i funciona a Windows 10/11 de 64 bits **sense instal·lar res**: porta Python, Qt i tot el codi a dins.
 
 - Fes-hi doble clic i, quan s'obri la finestra, tria o arrossega un fitxer `.ast` (vegeu el [manual d'usuari](#5-manual-dusuari)).
 - Tarda uns segons a obrir-se.
@@ -67,7 +65,8 @@ asterix_decoder.py        Nucli: model de dades, lectura binària, descodificaci
                           filtres (terra, regió, blanc pur, transponder fix), conversió radar→WGS84,
                           correcció QNH.
 csv_export.py             Columnes, format dels valors i escriptura del CSV (també l'usa la taula).
-main.py                   Execució sense interfície.not interesting data items  Llista dels Data Items que només se salten (i la seva mida).
+main.py                   Execució sense interfície
+.not interesting data items  Llista dels Data Items que només se salten (i la seva mida).
 ui/
   flight_frontend.py      Punt d'entrada de l'aplicació gràfica.
   flight_window.py        Finestra principal: botons, filtres, reproducció, exportació.

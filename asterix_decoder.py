@@ -28,7 +28,7 @@ class CsvText(str):
     __slots__ = ()
 
 
-# Cel·la buida a propòsit (per exemple, l'altitud corregida per sobre de l'altitud de transició).
+# Cel·la buida
 BLANK_VALUE = CsvText("")
 
 
